@@ -112,7 +112,13 @@ class McpOAuthControllerTest {
                 state, challenge, "S256", resource);
         assertEquals(200, page.getStatusCode().value());
         assertTrue(((String) page.getBody()).contains("Google 正在请求"));
-        assertTrue(((String) page.getBody()).contains("form-action 'self' https://oauth-redirect.googleusercontent.com"));
+        assertTrue(((String) page.getBody()).contains(
+                "form-action 'self' https://oauth-redirect.googleusercontent.com https://google.com https://*.google.com https://*.googleusercontent.com https://*.google.dev; base-uri 'none'"));
+        var rejectedToken = controller.authorize(GEMINI_ID, GEMINI_REDIRECT, "code", "mcp:read offline_access",
+                state, challenge, "S256", resource, "wrong-rcm-token");
+        assertEquals(401, rejectedToken.getStatusCode().value());
+        assertTrue(((String) rejectedToken.getBody()).contains("role=\"alert\""));
+        assertTrue(((String) rejectedToken.getBody()).contains("<form method=\"post\" action=\"/oauth/authorize\">"));
         assertEquals(400, controller.authorizePage(GEMINI_ID, "https://oauth-redirect.googleusercontent.com/r/other",
                 "code", null, state, challenge, "S256", resource).getStatusCode().value());
 
