@@ -1,15 +1,32 @@
-import { ActivityIcon, ChevronRightIcon, ClockIcon, RocketIcon, ServerIcon, TerminalIcon } from '../icons/Icons'
+import {
+  ActivityIcon,
+  ChevronRightIcon,
+  ClockIcon,
+  FileCodeIcon,
+  KeyIcon,
+  RocketIcon,
+  ServerIcon,
+  TerminalIcon,
+} from '../icons/Icons'
 import { MetricCard } from '../components/MetricCard'
-import { StatusBadge, StatusTone } from '../components/StatusBadge'
+import { StatusBadge } from '../components/StatusBadge'
 import { EmptyState } from '../components/EmptyState'
 import { CopyButton } from '../components/CopyButton'
-import { PaginationBar } from '../components/PaginationBar'
 import type { PageId } from '../components/Sidebar'
 import type { Machine, Task, UpgradeCampaign } from '../api'
-import { type DemoMachine, matchesMachine, matchesTask, usePagination } from '../utils'
+import { matchesMachine, matchesTask } from '../utils'
+import {
+  formatTime,
+  getTaskStatusLabel,
+  getTaskTone,
+  getUpgradeStatusLabel,
+  getUpgradeTone,
+  isTaskActive,
+} from '../lib/format'
+import { commandForDisplay } from '../commandDisplay'
 
 interface OverviewViewProps {
-  onNavigate: (page: PageId) => void
+  onNavigate: (page: PageId, machineId?: string) => void
   rows: Machine[] | null
   tasks: Task[] | null
   upgrades: UpgradeCampaign[] | null
@@ -17,329 +34,282 @@ interface OverviewViewProps {
 }
 
 export function OverviewView({ onNavigate, rows, tasks, upgrades, query }: OverviewViewProps) {
-  const sourceRows: Array<Machine | DemoMachine> = rows ?? []
-  const filteredMachines = sourceRows.filter((machine) => matchesMachine(machine, query))
-  const machinePaged = usePagination(filteredMachines, { defaultPageSize: 6 })
+  const machines = rows ?? []
+  const taskList = tasks ?? []
+  const upgradeList = upgrades ?? []
 
-  const sourceTasks: Task[] = tasks ?? []
-  const filteredTasks = sourceTasks.filter((task) => matchesTask(task, query))
-  const taskPaged = usePagination(filteredTasks, { defaultPageSize: 5 })
-  const onlineCount = rows ? rows.filter((m) => m.online).length : 0
-  const totalCount = rows ? rows.length : 0
-  const activeTaskCount = tasks
-    ? tasks.filter((t) => ['queued', 'dispatching', 'running', 'cancel_requested'].includes(t.status)).length
-    : 0
-  const activeUpgradeCount = upgrades
-    ? upgrades.filter((u) => ['running', 'paused'].includes(u.status)).length
-    : 0
+  const filteredMachines = machines.filter((machine) => matchesMachine(machine, query))
+  const filteredTasks = taskList.filter((task) => matchesTask(task, query))
+
+  const onlineCount = machines.filter((m) => m.online).length
+  const totalCount = machines.length
+  const availability = totalCount > 0 ? Math.round((onlineCount / totalCount) * 100) : 0
+  const activeTaskCount = taskList.filter((t) => isTaskActive(t.status)).length
+  const activeUpgradeCount = upgradeList.filter((u) => ['running', 'paused'].includes(u.status)).length
+  const latestUpgrade = upgradeList[0] ?? null
+
+  const machineNames = Object.fromEntries(machines.map((m) => [m.id, m.name]))
 
   return (
-    <div>
-      {/* Stripe-style Hero Card */}
-      <section className="hero-card">
-        <div style={{ position: 'relative', zIndex: 2 }}>
-          <span className="hero-kicker">REMOTE CONTROL PLANE · LIVE OPERATIONS</span>
-          <h2 className="hero-title">让每一台分布式终端都清晰可控</h2>
-          <p className="hero-desc">
-            Center、Agent 与控制台已完成解耦升级。认证通过后即可直接接管真实节点状态，所有数据均来自当前 Center 会话。
-          </p>
-          <div className="hero-actions">
-            <button
-              type="button"
-              className="btn btn-primary"
-              onClick={() => onNavigate('machines')}
-            >
-              <ServerIcon size={16} />
-              <span>查看全部 Agent</span>
-            </button>
-            <button
-              type="button"
-              className="btn btn-secondary"
-              onClick={() => onNavigate('tasks')}
-            >
-              <TerminalIcon size={16} />
-              <span>新建执行任务</span>
-            </button>
-            <button
-              type="button"
-              className="btn btn-ghost"
-              onClick={() => onNavigate('upgrades')}
-            >
-              <RocketIcon size={16} />
-              <span>升级编排</span>
-            </button>
-          </div>
-        </div>
-
-        <div className="hero-badge-art">
-          <div className="hero-badge-core">
-            <span>RCM</span>
-            <small>READY</small>
-          </div>
-        </div>
-      </section>
-
-      {/* KPI Metric Grid */}
-      <div className="metric-grid">
+    <div className="workspace view-enter">
+      {/* Compact Top KPI + Quick Actions Bento Strip */}
+      <section className="kpi-strip" aria-label="关键运行指标">
         <MetricCard
-          label="已注册 Agent"
-          value={String(totalCount)}
-          meta={rows ? 'Center 实时接入' : '等待认证数据'}
+          label="已注册节点"
+          value={totalCount}
+          meta={`${onlineCount} 台在线`}
           tone="blue"
-          icon={<ServerIcon size={18} />}
+          icon={<ServerIcon size={15} />}
+          onClick={() => onNavigate('machines')}
         />
         <MetricCard
-          label="在线节点"
-          value={String(onlineCount)}
-          meta={`${Math.round((onlineCount / Math.max(1, totalCount)) * 100)}% 节点可用率`}
+          label="节点可用率"
+          value={`${availability}%`}
+          meta={totalCount > 0 ? `${totalCount - onlineCount} 台离线` : '暂无节点'}
           tone="emerald"
-          icon={<ActivityIcon size={18} />}
+          icon={<ActivityIcon size={15} />}
+          onClick={() => onNavigate('machines')}
         />
         <MetricCard
           label="运行中任务"
-          value={String(activeTaskCount)}
-          meta="排队及执行中"
+          value={activeTaskCount}
+          meta={`近期共 ${taskList.length} 条`}
           tone="amber"
-          icon={<ClockIcon size={18} />}
+          icon={<ClockIcon size={15} />}
+          onClick={() => onNavigate('tasks')}
         />
         <MetricCard
-          label="活动升级流程"
-          value={String(activeUpgradeCount)}
-          meta={`${upgrades?.length ?? 0} 项历史编排`}
+          label="活动升级"
+          value={activeUpgradeCount}
+          meta={`历史 ${upgradeList.length} 轮`}
           tone="purple"
-          icon={<RocketIcon size={18} />}
+          icon={<RocketIcon size={15} />}
+          onClick={() => onNavigate('upgrades')}
         />
-      </div>
 
-      {/* Machine / Agent Quick List */}
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '14px' }}>
-        <div>
-          <h3 style={{ margin: 0, fontSize: '16px', fontWeight: 700, color: '#fff' }}>活跃终端与 Agent</h3>
-          <span style={{ fontSize: '12px', color: 'var(--text-tertiary)' }}>实时监控分布式节点的在线状态与运行时限制</span>
+        <div className="glass-card quick-actions-card" aria-label="快捷入口">
+          <button type="button" className="btn btn-primary btn-sm" onClick={() => onNavigate('tasks')}>
+            <TerminalIcon size={14} />
+            <span>任务</span>
+          </button>
+          <button type="button" className="btn btn-secondary btn-sm" onClick={() => onNavigate('artifacts')}>
+            <FileCodeIcon size={14} />
+            <span>文件</span>
+          </button>
+          <button type="button" className="btn btn-secondary btn-sm" onClick={() => onNavigate('enrollment')}>
+            <KeyIcon size={14} />
+            <span>添加机器</span>
+          </button>
         </div>
-        <button
-          type="button"
-          className="btn btn-ghost btn-sm"
-          onClick={() => onNavigate('machines')}
-          style={{ gap: '4px' }}
-        >
-          <span>查看全部</span>
-          <ChevronRightIcon size={14} />
-        </button>
-      </div>
+      </section>
 
-      <div className="table-wrapper">
-        <table className="data-table">
-          <thead>
-            <tr>
-              <th>Agent 标识</th>
-              <th>宿主终端 (Host ID)</th>
-              <th>主要能力</th>
-              <th>操作系统 / 架构</th>
-              <th>运行时限制</th>
-              <th>当前状态</th>
-            </tr>
-          </thead>
-          <tbody>
-            {machinePaged.pagedItems.length > 0 ? (
-              machinePaged.pagedItems.map((machine) => {
-                const isLive = 'id' in machine
-                const role = isLive ? machine.capabilities[0] ?? 'command' : machine.role
-                const isOnline = isLive ? machine.online : machine.state !== '待接入'
-                const tone: StatusTone = isLive ? (isOnline ? 'online' : 'offline') : (machine.tone as StatusTone)
-                const stateLabel = isLive ? (isOnline ? '在线' : '离线') : machine.state
-                const host = isLive ? machine.hostId : machine.host
-                const osInfo = isLive ? `${machine.os ?? 'unknown'} · ${machine.arch ?? 'unknown'}` : machine.os
-                const runtime = isLive ? machine.runtime : undefined
-                const runtimeDesc = runtime
-                  ? `并发 ${runtime.maxConcurrency} · 进程上限 ${runtime.maxTotalChildProcesses} · gen ${runtime.configGeneration}`
-                  : '标准默认配额'
+      {/* Main Single-Viewport Two-Column Live Workspace */}
+      <div className="split-grid overview-bento">
+        {/* Left Pane: Active Fleet Nodes */}
+        <section className="glass-pane" aria-label="集群节点实时状态">
+          <header className="pane-header">
+            <div className="pane-title-group">
+              <ServerIcon size={15} style={{ color: 'var(--accent-primary)' }} />
+              <h2 className="pane-title">活跃终端与 Agent</h2>
+              <span className="tag-badge tabular">{filteredMachines.length}</span>
+            </div>
+            <button
+              type="button"
+              className="btn btn-ghost btn-xs"
+              onClick={() => onNavigate('machines')}
+            >
+              <span>全部节点</span>
+              <ChevronRightIcon size={13} />
+            </button>
+          </header>
 
-                return (
-                  <tr key={isLive ? machine.id : machine.name}>
-                    <td>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                        <div
-                          style={{
-                            width: '30px',
-                            height: '30px',
-                            borderRadius: 'var(--radius-sm)',
-                            background: 'rgba(99, 102, 241, 0.1)',
-                            border: '1px solid rgba(99, 102, 241, 0.2)',
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            color: 'var(--accent-sky)',
-                          }}
+          <div className="pane-scroll">
+            {filteredMachines.length > 0 ? (
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>节点名称</th>
+                    <th>平台</th>
+                    <th>能力</th>
+                    <th>并发配额</th>
+                    <th>状态</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredMachines.slice(0, 20).map((machine) => (
+                    <tr key={machine.id}>
+                      <td>
+                        <button
+                          type="button"
+                          className="row-select-btn"
+                          onClick={() => onNavigate('machines', machine.id)}
+                          title={`查看 ${machine.name} 详情`}
                         >
-                          <ServerIcon size={15} />
-                        </div>
-                        <div>
-                          <strong style={{ color: '#fff', fontSize: '13px' }}>{machine.name}</strong>
-                          {isLive && machine.version && (
-                            <div style={{ fontSize: '11px', color: 'var(--text-tertiary)' }}>
-                              {machine.version}
-                            </div>
+                          <div>
+                            <strong style={{ color: 'var(--text-primary)', fontSize: '12.5px', display: 'block' }}>
+                              {machine.name}
+                            </strong>
+                            <span className="font-mono" style={{ fontSize: '10.5px', color: 'var(--text-tertiary)' }}>
+                              {machine.version || machine.hostId}
+                            </span>
+                          </div>
+                        </button>
+                      </td>
+                      <td>
+                        <span style={{ fontSize: '12px', whiteSpace: 'nowrap' }}>
+                          {machine.os ?? 'unknown'} · {machine.arch ?? '—'}
+                        </span>
+                      </td>
+                      <td>
+                        <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                          {machine.capabilities.slice(0, 3).map((cap) => (
+                            <span key={cap} className="tag-badge">{cap}</span>
+                          ))}
+                          {machine.capabilities.length > 3 && (
+                            <span className="tag-badge">+{machine.capabilities.length - 3}</span>
                           )}
                         </div>
-                      </div>
-                    </td>
-                    <td>
-                      <span className="font-mono">{host}</span>
-                    </td>
-                    <td>
-                      <span className="tag-badge" style={{ color: 'var(--accent-sky)' }}>
-                        {role}
-                      </span>
-                    </td>
-                    <td>
-                      <span style={{ fontSize: '12px' }}>{osInfo}</span>
-                    </td>
-                    <td>
-                      <span style={{ fontSize: '11px', color: 'var(--text-tertiary)' }}>
-                        {runtimeDesc}
-                      </span>
-                    </td>
-                    <td>
-                      <StatusBadge label={stateLabel} tone={tone} pulse={isOnline} />
-                    </td>
-                  </tr>
-                )
-              })
-            ) : (
-              <tr>
-                <td colSpan={6} style={{ padding: 0 }}>
-                  <EmptyState title="未找到匹配的机器节点" description="请检查搜索关键词或调整过滤规则" />
-                </td>
-              </tr>
-            )}
-          </tbody>
-        </table>
-      </div>
-
-      <PaginationBar
-        currentPage={machinePaged.currentPage}
-        totalPages={machinePaged.totalPages}
-        totalItems={machinePaged.totalItems}
-        startIndex={machinePaged.startIndex}
-        endIndex={machinePaged.endIndex}
-        pageSize={machinePaged.pageSize}
-        onPageChange={machinePaged.goToPage}
-        onPageSizeChange={machinePaged.setPageSize}
-        pageSizeOptions={[6, 12, 24]}
-        unit="台"
-      />
-
-      {/* Recent Tasks List */}
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: '36px', marginBottom: '14px', flexWrap: 'wrap', gap: '10px' }}>
-        <div>
-          <h3 style={{ margin: 0, fontSize: '16px', fontWeight: 700, color: '#fff' }}>最近执行任务</h3>
-          <span style={{ fontSize: '12px', color: 'var(--text-tertiary)' }}>实时追踪集群节点的指令调度与执行结果</span>
-        </div>
-        <button
-          type="button"
-          className="btn btn-ghost btn-sm"
-          onClick={() => onNavigate('tasks')}
-          style={{ gap: '4px' }}
-        >
-          <span>查看全部任务</span>
-          <ChevronRightIcon size={14} />
-        </button>
-      </div>
-
-      <div className="table-wrapper">
-        <table className="data-table">
-          <thead>
-            <tr>
-              <th>任务 ID</th>
-              <th>目标节点</th>
-              <th>类型</th>
-              <th>执行指令 / 行为</th>
-              <th>状态</th>
-              <th style={{ textAlign: 'right' }}>提交时间</th>
-            </tr>
-          </thead>
-          <tbody>
-            {taskPaged.pagedItems.length > 0 ? (
-              taskPaged.pagedItems.map((task) => {
-                const isSuccess = task.status === 'succeeded'
-                const isRunning = ['queued', 'dispatching', 'running'].includes(task.status)
-                const tone: StatusTone = isSuccess
-                  ? 'online'
-                  : isRunning
-                  ? 'info'
-                  : task.status === 'failed'
-                  ? 'offline'
-                  : 'muted'
-
-                return (
-                  <tr key={task.id}>
-                    <td>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                        <span className="font-mono" style={{ fontSize: '12px', color: '#fff', fontWeight: 600 }}>
-                          {task.id.slice(0, 16)}
+                      </td>
+                      <td>
+                        <span className="font-mono" style={{ fontSize: '11.5px' }}>
+                          {machine.runtime ? `并发 ${machine.runtime.maxConcurrency} · g${machine.runtime.configGeneration}` : '默认'}
                         </span>
-                        <CopyButton text={task.id} label="" size="sm" />
-                      </div>
-                    </td>
-                    <td>
-                      <span className="font-mono">{task.machineId}</span>
-                    </td>
-                    <td>
-                      <span className="tag-badge" style={{ color: 'var(--accent-sky)' }}>
-                        {task.kind}
-                      </span>
-                    </td>
-                    <td>
-                      <div
-                        className="font-mono"
-                        style={{
-                          maxWidth: '360px',
-                          fontSize: '11px',
-                          color: 'var(--text-secondary)',
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                          whiteSpace: 'nowrap',
-                        }}
-                        title={task.command || task.kind}
-                      >
-                        {task.command || task.kind}
-                      </div>
-                    </td>
-                    <td>
-                      <StatusBadge label={task.status} tone={tone} pulse={isRunning} />
-                    </td>
-                    <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
-                      <span style={{ fontSize: '11px', color: 'var(--text-tertiary)' }}>
-                        {task.createdAt ? new Date(task.createdAt).toLocaleTimeString() : '—'}
-                      </span>
-                    </td>
-                  </tr>
-                )
-              })
+                      </td>
+                      <td>
+                        <StatusBadge
+                          label={machine.online ? '在线' : '离线'}
+                          tone={machine.online ? 'online' : 'offline'}
+                          pulse={machine.online}
+                        />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             ) : (
-              <tr>
-                <td colSpan={6} style={{ padding: 0 }}>
-                  <EmptyState title="未找到匹配的任务记录" description="请检查搜索关键词或调整过滤规则" />
-                </td>
-              </tr>
+              <EmptyState
+                title="暂无匹配的机器节点"
+                description="添加机器或调整搜索关键词后，节点实时状态会在此呈现"
+                action={{ label: '添加机器', onClick: () => onNavigate('enrollment') }}
+              />
             )}
-          </tbody>
-        </table>
-      </div>
+          </div>
+        </section>
 
-      <PaginationBar
-        currentPage={taskPaged.currentPage}
-        totalPages={taskPaged.totalPages}
-        totalItems={taskPaged.totalItems}
-        startIndex={taskPaged.startIndex}
-        endIndex={taskPaged.endIndex}
-        pageSize={taskPaged.pageSize}
-        onPageChange={taskPaged.goToPage}
-        onPageSizeChange={taskPaged.setPageSize}
-        pageSizeOptions={[5, 10, 20]}
-        unit="个任务"
-      />
+        {/* Right Stack: Recent Tasks Stream + Latest Upgrade Pulse */}
+        <div className="stack-col">
+          <section className="glass-pane" style={{ flex: 1 }} aria-label="最近执行任务">
+            <header className="pane-header">
+              <div className="pane-title-group">
+                <TerminalIcon size={15} style={{ color: 'var(--accent-cyan)' }} />
+                <h2 className="pane-title">实时任务流</h2>
+                <span className="tag-badge tabular">{filteredTasks.length}</span>
+              </div>
+              <button
+                type="button"
+                className="btn btn-ghost btn-xs"
+                onClick={() => onNavigate('tasks')}
+              >
+                <span>全部任务</span>
+                <ChevronRightIcon size={13} />
+              </button>
+            </header>
+
+            <div className="pane-scroll">
+              {filteredTasks.length > 0 ? (
+                <div className="feed-list">
+                  {filteredTasks.slice(0, 14).map((task) => {
+                    const active = isTaskActive(task.status)
+                    const summary = commandForDisplay(task.command || task.kind)
+                    return (
+                      <button
+                        key={task.id}
+                        type="button"
+                        className="feed-item"
+                        onClick={() => onNavigate('tasks')}
+                      >
+                        <div className="feed-item-top">
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                            <span className="tag-badge accent">{task.kind}</span>
+                            <span className="feed-item-title">{machineNames[task.machineId] ?? task.machineId}</span>
+                          </div>
+                          <StatusBadge
+                            label={getTaskStatusLabel(task.status)}
+                            tone={getTaskTone(task.status)}
+                            pulse={active}
+                          />
+                        </div>
+                        <div className="feed-item-sub font-mono" title={summary}>
+                          {summary}
+                        </div>
+                        <div className="feed-item-meta">
+                          <span className="font-mono">{task.id.slice(0, 14)}</span>
+                          <span className="tabular">{formatTime(task.createdAt)}</span>
+                        </div>
+                      </button>
+                    )
+                  })}
+                </div>
+              ) : (
+                <EmptyState
+                  title="暂无执行任务"
+                  description="下发命令、桌面或文件任务后，执行动态将实时显示于此"
+                  action={{ label: '新建任务', onClick: () => onNavigate('tasks') }}
+                />
+              )}
+            </div>
+          </section>
+
+          {/* Compact Upgrade Rollout Pulse Strip */}
+          <section className="glass-pane" style={{ flex: '0 0 auto' }} aria-label="最新升级概览">
+            <div className="pane-header" style={{ borderBottom: latestUpgrade ? undefined : 0 }}>
+              <div className="pane-title-group">
+                <RocketIcon size={15} style={{ color: 'var(--accent-purple)' }} />
+                <h2 className="pane-title">
+                  {latestUpgrade ? `最近升级 · ${latestUpgrade.version}` : '集群版本升级'}
+                </h2>
+                {latestUpgrade && (
+                  <StatusBadge
+                    label={getUpgradeStatusLabel(latestUpgrade.status)}
+                    tone={getUpgradeTone(latestUpgrade.status)}
+                    pulse={latestUpgrade.status === 'running'}
+                  />
+                )}
+              </div>
+              <button
+                type="button"
+                className="btn btn-ghost btn-xs"
+                onClick={() => onNavigate('upgrades')}
+              >
+                <span>管理升级</span>
+                <ChevronRightIcon size={13} />
+              </button>
+            </div>
+            {latestUpgrade && (() => {
+              const done = latestUpgrade.targets.filter((t) => t.status === 'completed').length
+              const deferred = latestUpgrade.summary?.deferred ?? latestUpgrade.targets.filter((t) => t.status === 'deferred').length
+              const eligible = latestUpgrade.summary?.eligible ?? latestUpgrade.targets.length - deferred
+              const percent = eligible ? Math.round((done * 100) / eligible) : 0
+              return (
+                <div className="pane-body" style={{ padding: '10px 14px', display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11.5px', color: 'var(--text-secondary)' }}>
+                    <span className="tabular">
+                      本轮验证 {done}/{eligible} 台{deferred > 0 ? ` · 待补更 ${deferred} 台` : ''}
+                    </span>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <CopyButton text={latestUpgrade.id} label="ID" size="sm" />
+                      <strong className="tabular" style={{ color: 'var(--text-primary)' }}>{eligible ? `${percent}%` : '—'}</strong>
+                    </div>
+                  </div>
+                  <div className="progress-rail">
+                    <div className="progress-fill" style={{ width: `${percent}%` }} />
+                  </div>
+                </div>
+              )
+            })()}
+          </section>
+        </div>
+      </div>
     </div>
   )
 }
