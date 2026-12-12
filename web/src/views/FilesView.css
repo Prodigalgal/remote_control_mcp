@@ -11,6 +11,19 @@
   overflow: hidden;
 }
 
+.file-manager.embedded .file-chrome {
+  padding: 8px 10px;
+  background: var(--glass-control-bg);
+  box-shadow: none;
+  border-color: var(--glass-border-subtle);
+}
+
+.file-manager.embedded .file-table-pane {
+  background: var(--glass-input-bg);
+  box-shadow: none;
+  border-color: var(--glass-border-subtle);
+}
+
 .file-chrome {
   flex: 0 0 auto;
   display: flex;

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
+  KeyIcon,
   MoonIcon,
   RefreshCwIcon,
   SearchIcon,
@@ -26,6 +27,7 @@ interface CommandPaletteProps {
   open: boolean
   onClose: () => void
   onNavigate: (page: PageId) => void
+  onEnroll: () => void
   onRefresh: () => void
   onQuickFilter: (text: string) => void
   machines: Machine[]
@@ -37,12 +39,13 @@ export function CommandPalette({
   open,
   onClose,
   onNavigate,
+  onEnroll,
   onRefresh,
   onQuickFilter,
   machines,
   tasks,
 }: CommandPaletteProps) {
-  const { resolvedTheme, toggleTheme, reducedTransparency, setReducedTransparency } = useTheme()
+  const { themes, activeTheme, setTheme, resolvedMode, toggleMode, highContrast, setHighContrast } = useTheme()
   const dialogRef = useRef<HTMLDialogElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   const [query, setQuery] = useState('')
@@ -82,6 +85,18 @@ export function CommandPalette({
 
     list.push(
       {
+        id: 'act:enroll',
+        group: '快捷操作',
+        title: '接入新机器（生成安装令牌与脚本）',
+        hint: '原地弹窗',
+        keywords: 'enroll add machine 添加机器 接入 令牌 安装',
+        icon: <KeyIcon size={15} />,
+        run: () => {
+          onClose()
+          onEnroll()
+        },
+      },
+      {
         id: 'act:refresh',
         group: '快捷操作',
         title: '刷新全部数据与版本目录',
@@ -94,30 +109,45 @@ export function CommandPalette({
         },
       },
       {
-        id: 'act:theme',
+        id: 'act:mode',
         group: '快捷操作',
-        title: resolvedTheme === 'dark' ? '切换为浅色凝霜液态玻璃' : '切换为深色琉璃液态玻璃',
-        hint: '外观主题',
-        keywords: 'theme dark light 主题 深色 浅色 玻璃',
-        icon: resolvedTheme === 'dark' ? <SunIcon size={15} /> : <MoonIcon size={15} />,
+        title: resolvedMode === 'dark' ? '切换为浅色模式' : '切换为深色模式',
+        hint: '明暗外观',
+        keywords: 'mode dark light 明暗 深色 浅色 昼夜',
+        icon: resolvedMode === 'dark' ? <SunIcon size={15} /> : <MoonIcon size={15} />,
         run: () => {
-          toggleTheme()
+          toggleMode()
           onClose()
         },
       },
       {
-        id: 'act:transparency',
+        id: 'act:contrast',
         group: '快捷操作',
-        title: reducedTransparency ? '恢复液态玻璃透明质感' : '开启「降低透明度」高对比模式',
+        title: highContrast ? '关闭高对比度模式' : '开启高对比度（降低透明度）模式',
         hint: '无障碍显示',
-        keywords: 'accessibility reduced transparency 透明度 无障碍 对比度',
+        keywords: 'accessibility contrast reduced transparency 对比度 透明度 无障碍',
         icon: <SlidersIcon size={15} />,
         run: () => {
-          setReducedTransparency(!reducedTransparency)
+          setHighContrast(!highContrast)
           onClose()
         },
       },
     )
+
+    for (const item of themes) {
+      list.push({
+        id: `theme:${item.id}`,
+        group: '视觉主题',
+        title: `切换主题：${item.name}`,
+        hint: activeTheme.id === item.id ? '当前使用' : `${item.materialBadge} · ${item.englishName}`,
+        keywords: `theme style 主题 风格 ${item.name} ${item.englishName} ${item.materialBadge} ${item.tagline} ${item.id}`,
+        icon: <SlidersIcon size={15} />,
+        run: () => {
+          setTheme(item.id)
+          onClose()
+        },
+      })
+    }
 
     for (const machine of machines.slice(0, 8)) {
       list.push({
@@ -152,7 +182,7 @@ export function CommandPalette({
     }
 
     return list
-  }, [machines, tasks, onNavigate, onClose, onRefresh, onQuickFilter, resolvedTheme, toggleTheme, reducedTransparency, setReducedTransparency])
+  }, [machines, tasks, themes, activeTheme.id, resolvedMode, toggleMode, highContrast, setHighContrast, onNavigate, onEnroll, onClose, onRefresh, onQuickFilter, setTheme])
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()

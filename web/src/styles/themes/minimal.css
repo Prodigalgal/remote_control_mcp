@@ -1,0 +1,101 @@
+/* ==========================================================================
+   Theme 2: minimal — 极简瑞士 (Swiss Minimal)
+   Crisp matte architectural surfaces, hairline 1px borders, zero blur clutter.
+   Inspired by Linear / Vercel / Apple Pro Apps (Dark + Light).
+   ========================================================================== */
+
+:root[data-theme="minimal"] {
+  --backdrop-orbs-opacity: 0;
+  --backdrop-grain-opacity: 0;
+  --glass-sheen-opacity: 0;
+  --glass-rim-opacity: 0;
+  --surface-border-width: 1px;
+  --glass-blur-sm: none;
+  --glass-blur-md: none;
+  --glass-blur-lg: none;
+}
+
+/* Swiss Minimal · Dark (Carbon Graphite) */
+:root[data-theme="minimal"][data-mode="dark"] {
+  --accent-primary: #6e7bf2;
+  --accent-primary-hover: #838ff7;
+  --accent-primary-soft: rgba(110, 123, 242, 0.17);
+  --accent-primary-border: rgba(131, 143, 247, 0.40);
+  --accent-primary-glow: rgba(110, 123, 242, 0.30);
+
+  --bg-canvas: #0b0c10;
+  --bg-mesh-base: #0b0c10;
+
+  --glass-shell-bg: #111318;
+  --glass-panel-bg: #14171e;
+  --glass-panel-elevated: #1b1f28;
+  --glass-control-bg: #191d26;
+  --glass-control-hover: #222733;
+  --glass-control-active: #272d3c;
+  --glass-input-bg: #0e1015;
+  --glass-input-focus-bg: #0b0d12;
+  --glass-table-head-bg: #12151c;
+  --glass-row-hover: rgba(255, 255, 255, 0.04);
+  --glass-row-selected: rgba(110, 123, 242, 0.16);
+  --glass-dialog-bg: #161922;
+  --glass-code-bg: #0a0c10;
+
+  --glass-border: #252a36;
+  --glass-border-subtle: #1d212b;
+  --glass-border-strong: #353c4d;
+
+  --text-primary: #f2f4f8;
+  --text-secondary: #b4bccb;
+  --text-tertiary: #7e8799;
+  --text-muted: #5a6375;
+
+  --select-option-bg: #14171e;
+  --select-option-text: #f2f4f8;
+
+  --shadow-glass-sm: 0 1px 2px rgba(0, 0, 0, 0.40);
+  --shadow-glass-md: 0 8px 24px -8px rgba(0, 0, 0, 0.52);
+  --shadow-glass-lg: 0 24px 60px -12px rgba(0, 0, 0, 0.72);
+  --shadow-accent-btn: 0 4px 14px -4px rgba(110, 123, 242, 0.45);
+}
+
+/* Swiss Minimal · Light (Pure Paper Studio) */
+:root[data-theme="minimal"][data-mode="light"] {
+  --accent-primary: #4f46e5;
+  --accent-primary-hover: #6366f1;
+  --accent-primary-soft: rgba(79, 70, 229, 0.10);
+  --accent-primary-border: rgba(79, 70, 229, 0.28);
+  --accent-primary-glow: rgba(79, 70, 229, 0.22);
+
+  --bg-canvas: #f3f4f6;
+  --bg-mesh-base: #f3f4f6;
+
+  --glass-shell-bg: #ffffff;
+  --glass-panel-bg: #ffffff;
+  --glass-panel-elevated: #f9fafb;
+  --glass-control-bg: #f3f4f6;
+  --glass-control-hover: #e5e7eb;
+  --glass-control-active: #ffffff;
+  --glass-input-bg: #ffffff;
+  --glass-input-focus-bg: #ffffff;
+  --glass-table-head-bg: #f8fafc;
+  --glass-row-hover: #f8fafc;
+  --glass-row-selected: rgba(79, 70, 229, 0.08);
+  --glass-dialog-bg: #ffffff;
+
+  --glass-border: #e2e6ee;
+  --glass-border-subtle: #eceff4;
+  --glass-border-strong: #cbd2df;
+
+  --text-primary: #111827;
+  --text-secondary: #374151;
+  --text-tertiary: #6b7280;
+  --text-muted: #9ca3af;
+
+  --select-option-bg: #ffffff;
+  --select-option-text: #111827;
+
+  --shadow-glass-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+  --shadow-glass-md: 0 4px 16px -6px rgba(15, 23, 42, 0.08), 0 1px 3px rgba(15, 23, 42, 0.04);
+  --shadow-glass-lg: 0 20px 50px -12px rgba(15, 23, 42, 0.18), 0 4px 12px rgba(15, 23, 42, 0.06);
+  --shadow-accent-btn: 0 4px 14px -4px rgba(79, 70, 229, 0.36);
+}

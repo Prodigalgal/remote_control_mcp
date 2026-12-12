@@ -1,0 +1,104 @@
+/* ==========================================================================
+   Theme 4: titanium — 钛金暖暮 (Warm Titanium)
+   Warm anodized titanium & editorial parchment aesthetic (Dark + Light).
+   Inspired by Apple Desert Titanium × Warm Studio Paper.
+   ========================================================================== */
+
+:root[data-theme="titanium"] {
+  --backdrop-orbs-opacity: 0.42;
+  --backdrop-grain-opacity: 0.018;
+  --glass-sheen-opacity: 0;
+  --glass-rim-opacity: 0;
+  --surface-border-width: 1px;
+  --glass-blur-sm: blur(6px);
+  --glass-blur-md: blur(12px);
+  --glass-blur-lg: blur(18px);
+}
+
+/* Warm Titanium · Dark (Obsidian Espresso Amber) */
+:root[data-theme="titanium"][data-mode="dark"] {
+  --accent-primary: #f08336;
+  --accent-primary-hover: #ff9c54;
+  --accent-primary-soft: rgba(240, 131, 54, 0.19);
+  --accent-primary-border: rgba(255, 168, 102, 0.42);
+  --accent-primary-glow: rgba(240, 131, 54, 0.34);
+  --accent-cyan: #f7be6d;
+
+  --bg-canvas: #15100e;
+  --bg-mesh-base: linear-gradient(145deg, #140f0d 0%, #1e1614 55%, #1b1318 100%);
+  --bg-orb-1: radial-gradient(50vmax 42vmax at 12% 10%, rgba(240, 124, 48, 0.30) 0%, transparent 68%);
+  --bg-orb-2: radial-gradient(46vmax 40vmax at 88% 86%, rgba(190, 96, 138, 0.24) 0%, transparent 68%);
+
+  --glass-shell-bg: rgba(31, 24, 22, 0.92);
+  --glass-panel-bg: rgba(35, 27, 25, 0.90);
+  --glass-panel-elevated: rgba(45, 35, 32, 0.94);
+  --glass-control-bg: rgba(255, 236, 220, 0.065);
+  --glass-control-hover: rgba(255, 236, 220, 0.12);
+  --glass-control-active: rgba(240, 131, 54, 0.22);
+  --glass-input-bg: #171110;
+  --glass-input-focus-bg: #1c1513;
+  --glass-table-head-bg: #221a18;
+  --glass-row-hover: rgba(240, 131, 54, 0.07);
+  --glass-row-selected: rgba(240, 131, 54, 0.18);
+  --glass-dialog-bg: #261d1b;
+  --glass-code-bg: #120d0c;
+
+  --glass-border: rgba(232, 198, 174, 0.16);
+  --glass-border-subtle: rgba(232, 198, 174, 0.09);
+  --glass-border-strong: rgba(232, 198, 174, 0.28);
+
+  --text-primary: #fcf6f0;
+  --text-secondary: #d9c8bc;
+  --text-tertiary: #a69183;
+  --text-muted: #7d6a5e;
+  --text-on-accent: #ffffff;
+
+  --select-option-bg: #221a18;
+  --select-option-text: #fcf6f0;
+
+  --shadow-accent-btn: 0 6px 18px -5px rgba(240, 120, 40, 0.48);
+  --focus-ring: 0 0 0 2px #15100e, 0 0 0 4px var(--accent-primary);
+}
+
+/* Warm Titanium · Light (Cream Parchment Apricot) */
+:root[data-theme="titanium"][data-mode="light"] {
+  --accent-primary: #c95a16;
+  --accent-primary-hover: #df6c24;
+  --accent-primary-soft: rgba(201, 90, 22, 0.11);
+  --accent-primary-border: rgba(201, 90, 22, 0.30);
+  --accent-primary-glow: rgba(201, 90, 22, 0.22);
+  --accent-cyan: #b45309;
+
+  --bg-canvas: #f5f0e9;
+  --bg-mesh-base: linear-gradient(145deg, #f5efe7 0%, #faf6f0 52%, #f4ebe6 100%);
+  --bg-orb-1: radial-gradient(50vmax 42vmax at 12% 10%, rgba(251, 166, 102, 0.24) 0%, transparent 68%);
+  --bg-orb-2: radial-gradient(46vmax 40vmax at 88% 86%, rgba(236, 154, 144, 0.20) 0%, transparent 68%);
+
+  --glass-shell-bg: rgba(255, 252, 248, 0.94);
+  --glass-panel-bg: rgba(255, 253, 250, 0.94);
+  --glass-panel-elevated: #faf4ec;
+  --glass-control-bg: #f2eae0;
+  --glass-control-hover: #e8ddd0;
+  --glass-control-active: #ffffff;
+  --glass-input-bg: #fdfaf6;
+  --glass-input-focus-bg: #ffffff;
+  --glass-table-head-bg: #f6efe7;
+  --glass-row-hover: rgba(201, 90, 22, 0.05);
+  --glass-row-selected: rgba(201, 90, 22, 0.11);
+  --glass-dialog-bg: #fffdf9;
+
+  --glass-border: #e5d8ca;
+  --glass-border-subtle: #eee4d9;
+  --glass-border-strong: #cfbda9;
+
+  --text-primary: #261a14;
+  --text-secondary: #544035;
+  --text-tertiary: #7d675a;
+  --text-muted: #a18b7e;
+  --text-on-accent: #ffffff;
+
+  --select-option-bg: #fffdf9;
+  --select-option-text: #261a14;
+
+  --shadow-accent-btn: 0 6px 18px -5px rgba(201, 90, 22, 0.36);
+}

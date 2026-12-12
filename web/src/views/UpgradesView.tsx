@@ -1,26 +1,27 @@
-import { useEffect, useState } from 'react'
-import { PlayIcon, PlusIcon, RefreshCwIcon, RocketIcon, XIcon } from '../icons/Icons'
+import { useEffect, useMemo, useState } from 'react'
+import { InfoIcon, PlayIcon, PlusIcon, RefreshCwIcon, RocketIcon, XIcon } from '../icons/Icons'
 import { StatusBadge } from '../components/StatusBadge'
+import { CopyButton } from '../components/CopyButton'
 import { EmptyState } from '../components/EmptyState'
 import { PaginationBar } from '../components/PaginationBar'
 import { GlassDialog } from '../components/GlassDialog'
+import { UpgradeDetailModal } from '../components/UpgradeDetailModal'
+import { MachineWorkbenchModal, type MachineWorkbenchTab } from '../components/MachineWorkbenchModal'
 import { useToast } from '../components/ToastProvider'
 import {
   controlUpgrade,
   createUpgrade,
   listReleaseComponents,
   listUpgradesPage,
-  retryUpgradeTarget,
   type Machine,
   type ReleaseCatalog,
+  type Task,
   type UpgradeCampaign,
   type UpgradeComponentCatalog,
 } from '../api'
 import { usePagedTail, usePagination } from '../utils'
 import {
   formatDateTime,
-  formatTime,
-  getComponentLabel,
   getUpgradeStatusLabel,
   getUpgradeTone,
 } from '../lib/format'
@@ -30,8 +31,10 @@ interface UpgradesViewProps {
   rows: UpgradeCampaign[] | null
   releases: ReleaseCatalog | null
   machines: Machine[]
+  tasks?: Task[] | null
   onRefresh: () => void
   onRefreshReleases: () => void
+  onMachineUpdated?: (machine: Machine) => void
   query: string
 }
 
@@ -40,14 +43,18 @@ export function UpgradesView({
   rows,
   releases,
   machines,
+  tasks = [],
   onRefresh,
   onRefreshReleases,
+  onMachineUpdated,
   query,
 }: UpgradesViewProps) {
   const notify = useToast()
   const [composerOpen, setComposerOpen] = useState(false)
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'completed' | 'failed'>('all')
-  const [selectedId, setSelectedId] = useState('')
+  const [inspectedId, setInspectedId] = useState('')
+  const [optimisticCampaign, setOptimisticCampaign] = useState<UpgradeCampaign | null>(null)
+  const [inspectedMachine, setInspectedMachine] = useState<{ machineId: string; tab: MachineWorkbenchTab } | null>(null)
 
   const [version, setVersion] = useState('')
   const [canary, setCanary] = useState('1')
@@ -60,8 +67,13 @@ export function UpgradesView({
   const [manualOpen, setManualOpen] = useState(false)
 
   const paged = usePagedTail(rows, 50, (offset, limit) => listUpgradesPage(token, offset, limit))
-  const campaigns = paged.rows ?? []
-  const names = Object.fromEntries(machines.map((machine) => [machine.id, machine.name]))
+  const campaigns = useMemo(() => {
+    const base = paged.rows ?? []
+    if (optimisticCampaign && !base.some((c) => c.id === optimisticCampaign.id)) {
+      return [optimisticCampaign, ...base]
+    }
+    return base
+  }, [paged.rows, optimisticCampaign])
 
   useEffect(() => {
     if (version || !releases?.items.length) return
@@ -104,19 +116,15 @@ export function UpgradesView({
       return c.id.toLowerCase().includes(q) || c.version.toLowerCase().includes(q)
     })
 
-  const pagination = usePagination(filteredCampaigns, { defaultPageSize: 10 })
+  const pagination = usePagination(filteredCampaigns, { defaultPageSize: 12 })
 
-  useEffect(() => {
-    if (!filteredCampaigns.length) {
-      setSelectedId('')
-      return
-    }
-    if (!filteredCampaigns.some((c) => c.id === selectedId)) {
-      setSelectedId(filteredCampaigns[0].id)
-    }
-  }, [filteredCampaigns, selectedId])
-
-  const selectedCampaign = filteredCampaigns.find((c) => c.id === selectedId) ?? null
+  const inspectedCampaign = useMemo(
+    () => (inspectedId ? campaigns.find((c) => c.id === inspectedId) ?? null : null),
+    [inspectedId, campaigns],
+  )
+  const activeMachine = inspectedMachine
+    ? machines.find((m) => m.id === inspectedMachine.machineId) ?? null
+    : null
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault()
@@ -155,7 +163,8 @@ export function UpgradesView({
       }
       const created = await createUpgrade(token, payload)
       notify('升级活动已创建并下发，Agent 将在下一次心跳中领取任务。', 'success')
-      setSelectedId(created.id)
+      setOptimisticCampaign(created)
+      setInspectedId(created.id)
       setComposerOpen(false)
       onRefresh()
     } catch (err) {
@@ -173,17 +182,6 @@ export function UpgradesView({
       onRefresh()
     } catch (err) {
       notify(`控制操作失败: ${err instanceof Error ? err.message : String(err)}`, 'error')
-    }
-  }
-
-  const retryTarget = async (campaign: UpgradeCampaign, machineId: string) => {
-    if (!window.confirm('确认只重新排队该失败 Agent？已成功的目标不会重复升级。')) return
-    try {
-      await retryUpgradeTarget(token, campaign.id, machineId)
-      notify(`已重新排队 ${names[machineId] ?? machineId}`, 'success')
-      onRefresh()
-    } catch (err) {
-      notify(`重试失败: ${err instanceof Error ? err.message : String(err)}`, 'error')
     }
   }
 
@@ -234,7 +232,7 @@ export function UpgradesView({
               <b>{campaigns.filter((c) => c.status === 'failed' || c.status === 'canceled').length}</b>
             </button>
           </div>
-          <span className="pane-subtitle">GitHub 发布后自动灰度推进，离线节点上线补更</span>
+          <span className="pane-subtitle">点击任意升级活动在气泡窗内查看节点执行进度、单独重试或查看灰度策略</span>
         </div>
 
         <div className="view-toolbar-group">
@@ -259,208 +257,180 @@ export function UpgradesView({
         </div>
       </div>
 
-      {/* Master-Detail Split */}
-      <div className="split-grid master-left">
-        {/* Left: Campaigns Feed */}
-        <section className="glass-pane" aria-label="升级活动列表">
-          <header className="pane-header">
-            <div className="pane-title-group">
-              <RocketIcon size={15} style={{ color: 'var(--accent-purple)' }} />
-              <h2 className="pane-title">升级活动</h2>
-              <span className="tag-badge tabular">{filteredCampaigns.length}</span>
-            </div>
-          </header>
-
-          <div className="pane-scroll">
-            {pagination.pagedItems.length > 0 ? (
-              <div className="feed-list">
-                {pagination.pagedItems.map((campaign) => {
-                  const isActive = campaign.id === selectedCampaign?.id
+      {/* Full-Width Single-Viewport Upgrade Campaigns Table */}
+      <section className="glass-pane" aria-label="升级活动列表" style={{ flex: 1, minHeight: 0 }}>
+        <div className="pane-scroll">
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th>目标版本与活动 ID</th>
+                <th>灰度策略</th>
+                <th>验收进度</th>
+                <th>状态</th>
+                <th>创建时间</th>
+                <th style={{ textAlign: 'right' }}>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              {pagination.pagedItems.length > 0 ? (
+                pagination.pagedItems.map((campaign) => {
+                  const isOpen = campaign.id === inspectedCampaign?.id
                   const done = campaign.targets.filter((t) => t.status === 'completed').length
+                  const failed = campaign.targets.filter((t) => t.status === 'failed').length
                   const deferred = campaign.summary?.deferred ?? campaign.targets.filter((t) => t.status === 'deferred').length
                   const eligible = campaign.summary?.eligible ?? campaign.targets.length - deferred
                   const percent = eligible ? Math.round((done * 100) / eligible) : 0
                   return (
-                    <button
+                    <tr
                       key={campaign.id}
-                      type="button"
-                      className={`feed-item ${isActive ? 'active' : ''}`}
-                      aria-current={isActive ? 'true' : undefined}
-                      onClick={() => setSelectedId(campaign.id)}
+                      data-selected={isOpen}
+                      onClick={() => setInspectedId(campaign.id)}
+                      style={{ cursor: 'pointer' }}
                     >
-                      <div className="feed-item-top">
-                        <span className="feed-item-title">→ {campaign.version}</span>
+                      <td>
+                        <button
+                          type="button"
+                          className="row-select-btn"
+                          aria-haspopup="dialog"
+                          onClick={(event) => {
+                            event.stopPropagation()
+                            setInspectedId(campaign.id)
+                          }}
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+                            <RocketIcon size={14} style={{ color: 'var(--accent-purple)', flexShrink: 0 }} />
+                            <div>
+                              <strong style={{ color: 'var(--text-primary)', fontSize: 13, display: 'block' }}>
+                                → {campaign.version}
+                              </strong>
+                              <span className="font-mono" style={{ fontSize: 10.5, color: 'var(--text-tertiary)' }}>
+                                {campaign.id}
+                              </span>
+                            </div>
+                          </div>
+                        </button>
+                      </td>
+                      <td>
+                        <span className="tabular" style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                          首批 {campaign.canaryCount} 台 · 每批 {campaign.batchSize} 台
+                        </span>
+                      </td>
+                      <td>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 180 }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5 }}>
+                            <span className="tabular" style={{ color: 'var(--text-secondary)' }}>
+                              验收 {done}/{eligible}
+                              {deferred > 0 ? ` · 补更 ${deferred}` : ''}
+                              {failed > 0 ? ` · 失败 ${failed}` : ''}
+                            </span>
+                            <strong className="tabular" style={{ color: 'var(--text-primary)' }}>
+                              {eligible ? `${percent}%` : '—'}
+                            </strong>
+                          </div>
+                          <div className="progress-rail" style={{ height: 5 }}>
+                            <div className="progress-fill" style={{ width: `${percent}%` }} />
+                          </div>
+                        </div>
+                      </td>
+                      <td>
                         <StatusBadge
-                          label={campaign.status === 'completed' && deferred > 0 ? '待补更' : getUpgradeStatusLabel(campaign.status)}
+                          label={campaign.status === 'completed' && deferred > 0 ? '本轮完成 · 待补更' : getUpgradeStatusLabel(campaign.status)}
                           tone={getUpgradeTone(campaign.status)}
                           pulse={campaign.status === 'running'}
                         />
-                      </div>
-                      <div className="progress-rail" style={{ height: 4 }}>
-                        <div className="progress-fill" style={{ width: `${percent}%` }} />
-                      </div>
-                      <div className="feed-item-meta tabular">
-                        <span>验收 {done}/{eligible}{deferred > 0 ? ` · 补更 ${deferred}` : ''}</span>
-                        <span className="font-mono">{campaign.id.slice(0, 8)}</span>
-                      </div>
-                    </button>
-                  )
-                })}
-              </div>
-            ) : (
-              <EmptyState
-                title="暂无升级活动"
-                description="新版本发布后会自动创建，或点击右上角手动发起灰度升级"
-                action={{ label: '手动发起升级', onClick: () => setComposerOpen(true) }}
-              />
-            )}
-          </div>
-
-          <div className="pane-footer">
-            <PaginationBar
-              currentPage={pagination.currentPage}
-              totalPages={pagination.totalPages}
-              totalItems={pagination.totalItems}
-              startIndex={pagination.startIndex}
-              endIndex={pagination.endIndex}
-              pageSize={pagination.pageSize}
-              onPageChange={pagination.goToPage}
-              serverHasMore={paged.hasMore}
-              serverLoading={paged.loadingMore}
-              serverError={paged.loadError}
-              onServerLoadMore={paged.loadMore}
-              compact
-              unit="轮"
-            />
-          </div>
-        </section>
-
-        {/* Right: Campaign Detail & Target Grid */}
-        <section className="glass-pane" aria-label="升级活动详情">
-          {selectedCampaign ? (() => {
-            const done = selectedCampaign.targets.filter((t) => t.status === 'completed').length
-            const failed = selectedCampaign.targets.filter((t) => t.status === 'failed').length
-            const deferred = selectedCampaign.summary?.deferred ?? selectedCampaign.targets.filter((t) => t.status === 'deferred').length
-            const eligible = selectedCampaign.summary?.eligible ?? selectedCampaign.targets.length - deferred
-            const retrying = selectedCampaign.summary?.retrying ?? selectedCampaign.targets.filter((t) => t.status === 'retrying').length
-            const percent = eligible ? Math.round((done * 100) / eligible) : 0
-            const retryAllowed = selectedCampaign.status !== 'completed' && selectedCampaign.status !== 'canceled'
-
-            return (
-              <>
-                <header className="pane-header">
-                  <div className="pane-title-group">
-                    <h2 className="pane-title">机器升级 → {selectedCampaign.version}</h2>
-                    <span className="font-mono pane-subtitle">{selectedCampaign.id.slice(0, 12)}</span>
-                    <StatusBadge
-                      label={selectedCampaign.status === 'completed' && deferred > 0 ? '本轮完成 · 尚有待补更' : getUpgradeStatusLabel(selectedCampaign.status)}
-                      tone={getUpgradeTone(selectedCampaign.status)}
-                      pulse={selectedCampaign.status === 'running'}
-                    />
-                  </div>
-                  <div style={{ display: 'flex', gap: 6 }}>
-                    {selectedCampaign.status === 'paused' && (
-                      <button type="button" className="btn btn-secondary btn-xs" onClick={() => void action(selectedCampaign.id, 'resume')}>
-                        <PlayIcon size={12} />
-                        <span>恢复</span>
-                      </button>
-                    )}
-                    {selectedCampaign.status === 'running' && (
-                      <button type="button" className="btn btn-danger btn-xs" onClick={() => void action(selectedCampaign.id, 'cancel')}>
-                        <XIcon size={12} />
-                        <span>取消</span>
-                      </button>
-                    )}
-                  </div>
-                </header>
-
-                <div className="pane-scroll pane-body" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-                  {/* Progress & Strategy Strip */}
-                  <div className="glass-subcard" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', fontSize: '12px' }}>
-                      <span style={{ color: 'var(--text-secondary)' }}>
-                        首批验证 {selectedCampaign.canaryCount} · 每批 {selectedCampaign.batchSize} · 本轮验收 {done}/{eligible} 台
-                        {deferred > 0 ? ` · ${deferred} 台离线待补更` : ''}
-                        {retrying > 0 ? ` · ${retrying} 台等待重试` : ''}
-                        {failed > 0 ? ` · ${failed} 台失败` : ''}
-                      </span>
-                      <strong className="tabular" style={{ fontSize: '15px', color: 'var(--text-primary)' }}>
-                        {eligible ? `${percent}%` : '—'}
-                      </strong>
-                    </div>
-                    <div className="progress-rail" style={{ height: 7 }}>
-                      <div className="progress-fill" style={{ width: `${percent}%` }} />
-                    </div>
-                    <div className="pane-subtitle tabular">
-                      创建于 {formatDateTime(selectedCampaign.createdAt)}
-                      {selectedCampaign.finishedAt ? ` · 完成于 ${formatDateTime(selectedCampaign.finishedAt)}` : ''}
-                    </div>
-                  </div>
-
-                  {/* Target Nodes Grid */}
-                  <div>
-                    <div className="kv-label" style={{ marginBottom: 8 }}>
-                      目标节点执行状态（{selectedCampaign.targets.length} 台）
-                    </div>
-                    {selectedCampaign.targets.length > 0 ? (
-                      <div className="target-grid">
-                        {selectedCampaign.targets.map((target) => (
-                          <div
-                            key={target.machineId}
-                            className={`target-card ${target.status === 'failed' ? 'failed' : ''}`}
+                      </td>
+                      <td style={{ whiteSpace: 'nowrap' }}>
+                        <span className="font-mono tabular" style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>
+                          {formatDateTime(campaign.createdAt)}
+                        </span>
+                      </td>
+                      <td style={{ textAlign: 'right' }} onClick={(event) => event.stopPropagation()}>
+                        <div className="machine-row-actions">
+                          <button
+                            type="button"
+                            className="btn btn-primary btn-xs"
+                            aria-haspopup="dialog"
+                            onClick={() => setInspectedId(campaign.id)}
                           >
-                            <div style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
-                              <strong style={{ color: 'var(--text-primary)', display: 'block', fontSize: '12px' }}>
-                                {names[target.machineId] ?? target.machineId}
-                              </strong>
-                              <span style={{ fontSize: '11px', color: target.status === 'failed' ? 'var(--accent-rose)' : 'var(--text-secondary)' }}>
-                                {getUpgradeStatusLabel(target.status)}{target.error ? ` · ${target.error}` : ''}
-                              </span>
-                              {target.retryAt && (
-                                <div style={{ color: 'var(--text-tertiary)', fontSize: '10.5px', marginTop: 2 }}>
-                                  下次重试：{formatTime(target.retryAt)}
-                                </div>
-                              )}
-                              {target.componentStatuses && Object.keys(target.componentStatuses).length > 0 && (
-                                <div style={{ color: 'var(--text-tertiary)', fontSize: '10.5px', marginTop: 3 }}>
-                                  {Object.entries(target.componentStatuses)
-                                    .map(([comp, st]) => `${getComponentLabel(comp)}：${getUpgradeStatusLabel(st)}`)
-                                    .join(' · ')}
-                                </div>
-                              )}
-                            </div>
-                            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 4, flexShrink: 0 }}>
-                              <span className="font-mono tabular" style={{ fontSize: '10.5px', color: 'var(--text-tertiary)' }}>
-                                {target.attempts}/{selectedCampaign.summary?.maxAutoAttempts ?? 3}
-                              </span>
-                              {target.status === 'failed' && retryAllowed && (
-                                <button
-                                  type="button"
-                                  className="btn btn-secondary btn-xs"
-                                  onClick={() => void retryTarget(selectedCampaign, target.machineId)}
-                                >
-                                  重试该机
-                                </button>
-                              )}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    ) : (
-                      <EmptyState title="暂无目标节点" description="该升级活动未包含目标机器" />
-                    )}
-                  </div>
-                </div>
-              </>
-            )
-          })() : (
-            <EmptyState
-              title="选择一轮升级活动"
-              description="在左侧点击任意升级活动，即可查看各节点升级进度与组件核验状态"
-            />
-          )}
-        </section>
-      </div>
+                            <InfoIcon size={12} />
+                            <span>详情</span>
+                          </button>
+                          {campaign.status === 'paused' && (
+                            <button type="button" className="btn btn-secondary btn-xs" onClick={() => void action(campaign.id, 'resume')}>
+                              <PlayIcon size={12} />
+                              <span>恢复</span>
+                            </button>
+                          )}
+                          {campaign.status === 'running' && (
+                            <button type="button" className="btn btn-danger btn-xs" onClick={() => void action(campaign.id, 'cancel')}>
+                              <XIcon size={12} />
+                              <span>取消</span>
+                            </button>
+                          )}
+                          <CopyButton text={campaign.id} label="ID" size="sm" />
+                        </div>
+                      </td>
+                    </tr>
+                  )
+                })
+              ) : (
+                <tr>
+                  <td colSpan={6} style={{ padding: 0 }}>
+                    <EmptyState
+                      title="暂无升级活动"
+                      description="新版本发布后会自动创建，或点击右上角手动发起灰度升级"
+                      action={{ label: '手动发起升级', onClick: () => setComposerOpen(true) }}
+                    />
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        <div className="pane-footer">
+          <PaginationBar
+            currentPage={pagination.currentPage}
+            totalPages={pagination.totalPages}
+            totalItems={pagination.totalItems}
+            startIndex={pagination.startIndex}
+            endIndex={pagination.endIndex}
+            pageSize={pagination.pageSize}
+            onPageChange={pagination.goToPage}
+            onPageSizeChange={pagination.setPageSize}
+            pageSizeOptions={[12, 25, 50]}
+            serverHasMore={paged.hasMore}
+            serverLoading={paged.loadingMore}
+            serverError={paged.loadError}
+            onServerLoadMore={paged.loadMore}
+            unit="轮"
+          />
+        </div>
+      </section>
+
+      {/* In-Place Multi-Tab Upgrade Detail Modal */}
+      <UpgradeDetailModal
+        campaign={inspectedCampaign}
+        machines={machines}
+        token={token}
+        onClose={() => setInspectedId('')}
+        onRefresh={onRefresh}
+        onInspectMachine={(machineId) => {
+          setInspectedId('')
+          setInspectedMachine({ machineId, tab: 'overview' })
+        }}
+      />
+
+      {/* In-Place Machine Workbench Modal */}
+      <MachineWorkbenchModal
+        machine={activeMachine}
+        token={token}
+        tasks={tasks}
+        initialTab={inspectedMachine?.tab ?? 'overview'}
+        onClose={() => setInspectedMachine(null)}
+        onMachineUpdated={onMachineUpdated}
+        onRefresh={onRefresh}
+      />
 
       {/* Liquid Glass Launch Upgrade Sheet */}
       <GlassDialog

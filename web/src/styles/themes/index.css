@@ -1,0 +1,20 @@
+/* ==========================================================================
+   Orthogonal Theme Registry Stylesheet Barrel
+   Architecture:
+     - [data-mode="dark" | "light"]         -> Color Mode (independent toggle)
+     - [data-theme="<id>"]                  -> Visual Theme (material + palette)
+     - [data-high-contrast="true" | "false"]-> High Contrast / Solid AX override
+
+   How to add a new theme:
+     1. Create `./themes/<id>.css` with `[data-theme="<id>"][data-mode="dark"]`
+        and `[data-theme="<id>"][data-mode="light"]`.
+     2. Add `@import './<id>.css';` below (before `accessibility.css`).
+     3. Register its metadata entry in `web/src/themes/registry.ts`.
+   ========================================================================== */
+
+@import './base.css';
+@import './liquid-glass.css';
+@import './minimal.css';
+@import './jade.css';
+@import './titanium.css';
+@import './accessibility.css';

@@ -49,16 +49,22 @@ export function FilesView({
   token,
   machines,
   initialMachineId = '',
+  lockedMachineId = '',
+  embedded = false,
 }: {
   token: string
   machines: Machine[]
   initialMachineId?: string
+  lockedMachineId?: string
+  embedded?: boolean
 }) {
   const notify = useToast()
+  const isLockedMachine = Boolean(lockedMachineId)
   const allMachines = usePagedTail(machines, 200, (offset, limit) => listMachinesPage(token, offset, limit))
-  const rows = allMachines.rows ?? machines
-  const [machineId, setMachineId] = useState(initialMachineId)
-  const machine = rows.find((item) => item.id === machineId)
+  const rows = isLockedMachine ? machines : (allMachines.rows ?? machines)
+  const [machineId, setMachineId] = useState(lockedMachineId || initialMachineId)
+  const activeMachineId = lockedMachineId || machineId
+  const machine = rows.find((item) => item.id === activeMachineId)
   const [machineQuery, setMachineQuery] = useState('')
   const [path, setPath] = useState('')
   const [pathInput, setPathInput] = useState('')
@@ -92,12 +98,16 @@ export function FilesView({
   const locked = busy || Boolean(unconfirmed)
 
   useEffect(() => {
+    if (lockedMachineId) {
+      setMachineId(lockedMachineId)
+      return
+    }
     if (initialMachineId && rows.some((item) => item.id === initialMachineId)) {
       setMachineId(initialMachineId)
     } else if (!machineId) {
       setMachineId(rows.find((item) => item.online && item.capabilities.includes('files'))?.id ?? rows[0]?.id ?? '')
     }
-  }, [rows, machineId, initialMachineId])
+  }, [rows, machineId, initialMachineId, lockedMachineId])
 
   useEffect(() => { if (dialog) modal.current?.showModal() }, [dialog])
   useEffect(() => { if (editor) editorModal.current?.showModal() }, [Boolean(editor)])
@@ -346,39 +356,43 @@ export function FilesView({
   }
 
   return (
-    <section className="file-manager" aria-label="机器文件管理">
+    <section className={`file-manager ${embedded ? 'embedded' : ''}`.trim()} aria-label="机器文件管理">
       {/* Compact Two-Row Liquid Glass Finder Chrome */}
       <div className="file-chrome glass-shell">
         <form className="file-toolbar" onSubmit={(event) => { event.preventDefault(); void load(pathInput) }}>
-          <input
-            className="form-input"
-            aria-label="筛选机器"
-            placeholder="筛选机器"
-            value={machineQuery}
-            onChange={(event) => setMachineQuery(event.target.value)}
-          />
-          <select
-            className="form-select"
-            aria-label="选择文件管理机器"
-            disabled={busy}
-            value={machineId}
-            onChange={(event) => setMachineId(event.target.value)}
-          >
-            <option value="">选择机器</option>
-            {rows
-              .filter((item) => !machineQuery || `${item.name} ${item.hostname ?? ''}`.toLowerCase().includes(machineQuery.toLowerCase()))
-              .map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.name}{item.online ? '' : ' · 离线'}{item.capabilities.includes('files') ? '' : ' · 待升级'}
-                </option>
-              ))}
-          </select>
-          {allMachines.hasMore && (
-            <button type="button" className="btn btn-secondary btn-sm" onClick={() => void allMachines.loadMore()}>
-              更多机器
-            </button>
+          {!isLockedMachine && (
+            <>
+              <input
+                className="form-input"
+                aria-label="筛选机器"
+                placeholder="筛选机器"
+                value={machineQuery}
+                onChange={(event) => setMachineQuery(event.target.value)}
+              />
+              <select
+                className="form-select"
+                aria-label="选择文件管理机器"
+                disabled={busy}
+                value={machineId}
+                onChange={(event) => setMachineId(event.target.value)}
+              >
+                <option value="">选择机器</option>
+                {rows
+                  .filter((item) => !machineQuery || `${item.name} ${item.hostname ?? ''}`.toLowerCase().includes(machineQuery.toLowerCase()))
+                  .map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.name}{item.online ? '' : ' · 离线'}{item.capabilities.includes('files') ? '' : ' · 待升级'}
+                    </option>
+                  ))}
+              </select>
+              {allMachines.hasMore && (
+                <button type="button" className="btn btn-secondary btn-sm" onClick={() => void allMachines.loadMore()}>
+                  更多机器
+                </button>
+              )}
+              <span className="file-divider" aria-hidden="true" />
+            </>
           )}
-          <span className="file-divider" aria-hidden="true" />
           <button type="button" className="btn btn-secondary btn-sm" disabled={!available || locked} onClick={() => void load(parentOf(path))}>
             上一级
           </button>
@@ -454,25 +468,30 @@ export function FilesView({
         </div>
       )}
 
-      {pending && (
+      {(readyFile || (pending && (busy || !done(pending)))) && (
         <div className="file-task" aria-live="polite">
           <span>
-            {busy ? '处理中' : pending.status === 'completed' ? '最近任务已完成' : '最近任务'}
+            {busy ? '处理中' : readyFile ? '文件已准备就绪' : '正在跟踪文件任务'}
             {batchProgress ? ` ${batchProgress}` : ''}
-            {(pending.progressMessage || pending.progressPhase) ? ` · ${pending.progressMessage ?? pending.progressPhase}` : ''}
-            {pending.progressCurrent != null ? ` · ${pending.progressCurrent}${pending.progressUnit ? ` ${pending.progressUnit}` : ''}` : ''}
+            {(pending?.progressMessage || pending?.progressPhase) ? ` · ${pending.progressMessage ?? pending.progressPhase}` : ''}
+            {pending?.progressCurrent != null ? ` · ${pending.progressCurrent}${pending.progressUnit ? ` ${pending.progressUnit}` : ''}` : ''}
           </span>
-          <CopyButton text={pending.id} label="任务 ID" size="sm" />
-          {busy && !done(pending) && (
+          {pending && (busy || !done(pending)) && <CopyButton text={pending.id} label="任务 ID" size="sm" />}
+          {pending && busy && !done(pending) && (
             <button type="button" className="btn btn-secondary btn-xs" onClick={() => void cancel()}>取消</button>
           )}
-          {!busy && !unconfirmed && !done(pending) && (
+          {pending && !busy && !unconfirmed && !done(pending) && (
             <button type="button" className="btn btn-secondary btn-xs" onClick={() => void recover()}>继续查看</button>
           )}
           {readyFile && (
-            <a className="btn btn-primary btn-xs" href={readyFile.download_url} download={readyFile.file_name} rel="noreferrer">
-              下载 {readyFile.file_name}
-            </a>
+            <>
+              <a className="btn btn-primary btn-xs" href={readyFile.download_url} download={readyFile.file_name} rel="noreferrer">
+                下载 {readyFile.file_name}
+              </a>
+              <button type="button" className="btn btn-secondary btn-xs" onClick={() => setReadyFile(undefined)}>
+                关闭
+              </button>
+            </>
           )}
         </div>
       )}

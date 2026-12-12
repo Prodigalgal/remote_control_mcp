@@ -1,5 +1,6 @@
 /* Remote Control MCP Console — Modular Apple Liquid Glass Entry */
 @import './styles/tokens.css';
+@import './styles/themes/index.css';
 @import './styles/glass.css';
 @import './styles/layout.css';
 @import './styles/components.css';

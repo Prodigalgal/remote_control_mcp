@@ -1,16 +1,25 @@
 import { useEffect, useState } from 'react'
 import { DownloadIcon, InfoIcon, KeyIcon, TerminalIcon } from '../icons/Icons'
-import { CopyButton } from '../components/CopyButton'
-import { useToast } from '../components/ToastProvider'
+import { GlassDialog } from './GlassDialog'
+import { CopyButton } from './CopyButton'
+import { useToast } from './ToastProvider'
 import { issueEnrollment, type ReleaseCatalog } from '../api'
 import { psLiteral, shLiteral } from '../utils'
 
-interface EnrollmentViewProps {
+interface EnrollMachineModalProps {
+  open: boolean
   adminToken: string
   releases: ReleaseCatalog | null
+  onClose: () => void
 }
 
-export function EnrollmentView({ adminToken, releases }: EnrollmentViewProps) {
+/** In-place XL Liquid Glass modal for issuing one-time enrollment tokens and one-click install scripts. */
+export function EnrollMachineModal({
+  open,
+  adminToken,
+  releases,
+  onClose,
+}: EnrollMachineModalProps) {
   const notify = useToast()
   const [name, setName] = useState('')
   const [centerUrl, setCenterUrl] = useState(
@@ -57,7 +66,7 @@ export function EnrollmentView({ adminToken, releases }: EnrollmentViewProps) {
     try {
       const result = await issueEnrollment(adminToken, name.trim(), Number(lifetime))
       setIssued(result)
-      notify('一次性接入令牌已生成，请立即复制或下载配置。', 'success')
+      notify('一次性接入令牌已生成，请立即复制安装脚本或下载配置。', 'success')
     } catch (err) {
       notify(err instanceof Error ? err.message : '生成注册令牌失败', 'error')
     } finally {
@@ -95,17 +104,33 @@ REMOTE_CONTROL_MCP_AGENT_MODE="${mode}"
   }
 
   return (
-    <div className="workspace view-enter">
-      <div className="split-grid enroll-split">
-        {/* Left: Enrollment Token & Configuration Form */}
-        <section className="glass-pane" aria-label="生成一次性接入令牌">
-          <header className="pane-header">
-            <div className="pane-title-group">
-              <KeyIcon size={15} style={{ color: 'var(--accent-primary)' }} />
-              <h2 className="pane-title">签发一次性接入令牌</h2>
-            </div>
-            <span className="tag-badge">用后即焚</span>
-          </header>
+    <GlassDialog
+      open={open}
+      title="接入新机器"
+      subtitle="签发用后即焚的一次性注册令牌，并自动生成 Windows PowerShell / Linux Bash 首次安装脚本"
+      size="xl"
+      fillBody
+      busy={submitting}
+      onClose={onClose}
+      headerExtra={<span className="tag-badge">用后即焚</span>}
+      footer={
+        <div style={{ width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+          <span className="pane-subtitle">Agent 首次注册完成后会自动切换为本地持久化公私钥认证</span>
+          <button type="button" className="btn btn-secondary btn-sm" disabled={submitting} onClick={onClose}>
+            关闭
+          </button>
+        </div>
+      }
+    >
+      <div className="machine-modal-grid" style={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
+        {/* Left: Enrollment Token Form */}
+        <section className="workbench-subpane" aria-label="生成一次性接入令牌">
+          <div className="workbench-subpane-head">
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <KeyIcon size={14} style={{ color: 'var(--accent-primary)' }} />
+              签发一次性接入令牌
+            </span>
+          </div>
 
           <div className="pane-scroll pane-body">
             <form onSubmit={handleGenerate}>
@@ -196,7 +221,7 @@ REMOTE_CONTROL_MCP_AGENT_MODE="${mode}"
             </form>
 
             {issued && (
-              <div className="glass-subcard" style={{ marginTop: 14, display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div className="glass-subcard" style={{ marginTop: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                   <span className="kv-label" style={{ margin: 0 }}>一次性注册令牌</span>
                   <span className="pane-subtitle tabular">到期 {new Date(issued.expiresAt).toLocaleString('zh-CN', { hour12: false })}</span>
@@ -221,12 +246,12 @@ REMOTE_CONTROL_MCP_AGENT_MODE="${mode}"
         </section>
 
         {/* Right: One-Click Install Script Preview */}
-        <section className="glass-pane" aria-label="首次安装脚本">
-          <header className="pane-header">
-            <div className="pane-title-group">
-              <TerminalIcon size={15} style={{ color: 'var(--accent-cyan)' }} />
-              <h2 className="pane-title">首次安装脚本 (first-install)</h2>
-            </div>
+        <section className="workbench-subpane" aria-label="首次安装脚本">
+          <div className="workbench-subpane-head">
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <TerminalIcon size={14} style={{ color: 'var(--accent-cyan)' }} />
+              首次安装脚本 (first-install)
+            </span>
 
             <div className="segmented-group" role="tablist" aria-label="脚本平台">
               <button
@@ -248,7 +273,7 @@ REMOTE_CONTROL_MCP_AGENT_MODE="${mode}"
                 Linux Bash
               </button>
             </div>
-          </header>
+          </div>
 
           <div className="pane-scroll pane-body" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             {issued && version && name ? (
@@ -289,6 +314,6 @@ REMOTE_CONTROL_MCP_AGENT_MODE="${mode}"
           </div>
         </section>
       </div>
-    </div>
+    </GlassDialog>
   )
 }
