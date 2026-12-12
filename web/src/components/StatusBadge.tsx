@@ -11,6 +11,8 @@ export type StatusTone =
   | 'info'
   | 'running'
   | 'dispatching'
+  | 'cyan'
+  | 'purple'
   | 'muted'
   | 'offline'
   | 'queued'

@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Apple Liquid Glass Material Primitives & Atmospheric Backdrop
+   Apple iOS 26 Liquid Glass × Xiaomi HyperOS Optical Material Primitives
    ========================================================================== */
 
 *, *::before, *::after {
@@ -21,33 +21,39 @@ body {
   margin: 0;
   min-width: 320px;
   min-height: 100dvh;
-  background-color: var(--bg-canvas);
+  background: var(--bg-mesh-base);
   color: var(--text-primary);
   overflow-x: hidden;
   position: relative;
 }
 
-/* Layered Ambient Aurora Backdrop for Optical Glass Refraction */
+/* Painterly Flowing Aurora Silk Backdrop (Refracts Through Liquid Glass) */
 body::before,
 body::after {
   content: '';
   position: fixed;
-  inset: -15vmax;
+  inset: -12vmax;
   pointer-events: none;
   z-index: -1;
 }
 
 body::before {
   background:
-    radial-gradient(48vmax 40vmax at 14% 12%, var(--bg-ambient-1) 0%, transparent 62%),
-    radial-gradient(44vmax 38vmax at 86% 18%, var(--bg-ambient-2) 0%, transparent 60%),
-    radial-gradient(50vmax 42vmax at 72% 88%, var(--bg-ambient-3) 0%, transparent 62%),
-    radial-gradient(36vmax 32vmax at 22% 86%, var(--bg-ambient-4) 0%, transparent 64%);
-  filter: blur(28px);
+    var(--bg-orb-1),
+    var(--bg-orb-2),
+    var(--bg-orb-3),
+    var(--bg-orb-4),
+    var(--bg-orb-5);
+  filter: blur(24px) saturate(135%);
+  transform: translateZ(0);
 }
 
+/* Subtle Optical Crystal Micro-Grain (Eliminates Gradient Banding) */
 body::after {
-  background: radial-gradient(120% 100% at 50% 0%, rgba(255, 255, 255, 0.045) 0%, transparent 55%);
+  inset: 0;
+  opacity: 0.032;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)' opacity='1'/%3E%3C/svg%3E");
+  mix-blend-mode: overlay;
 }
 
 button, input, select, textarea {
@@ -67,13 +73,13 @@ textarea:disabled {
   cursor: not-allowed;
 }
 
-/* Accessible High-Visibility Focus Ring (WCAG 2.2 AA) */
+/* High-Visibility WCAG 2.2 AA Focus Ring */
 :focus-visible {
   outline: none;
   box-shadow: var(--focus-ring);
 }
 
-/* Skip Navigation Link (Keyboard AX) */
+/* Skip Navigation Link */
 .skip-link {
   position: fixed;
   top: -100px;
@@ -106,7 +112,6 @@ textarea:disabled {
   border: 0;
 }
 
-/* Tabular Numbers & Monospace */
 .tabular {
   font-variant-numeric: tabular-nums;
 }
@@ -117,37 +122,28 @@ textarea:disabled {
   font-variant-numeric: tabular-nums;
 }
 
-/* Liquid Glass Surface Primitives */
-.glass-shell {
+/* ==========================================================================
+   True Directional-Rim Liquid Glass Surfaces (iOS 26 / HyperOS Specular Edge)
+   ========================================================================== */
+.glass-shell,
+.glass-pane,
+.glass-card {
   position: relative;
+  border: 0;
+  isolation: isolate;
+}
+
+.glass-shell {
   background: var(--glass-shell-bg);
   backdrop-filter: var(--glass-blur-lg);
   -webkit-backdrop-filter: var(--glass-blur-lg);
-  border: 1px solid var(--glass-border);
   box-shadow: var(--shadow-glass-md);
 }
 
-.glass-shell::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  background: var(--glass-sheen);
-  pointer-events: none;
-  z-index: 0;
-}
-
-.glass-shell > * {
-  position: relative;
-  z-index: 1;
-}
-
 .glass-pane {
-  position: relative;
   background: var(--glass-panel-bg);
   backdrop-filter: var(--glass-blur-md);
   -webkit-backdrop-filter: var(--glass-blur-md);
-  border: 1px solid var(--glass-border);
   border-radius: var(--radius-xl);
   box-shadow: var(--shadow-glass-md);
   overflow: hidden;
@@ -155,38 +151,24 @@ textarea:disabled {
   flex-direction: column;
   min-height: 0;
   min-width: 0;
-  transition: border-color var(--duration-fast) var(--ease-smooth), box-shadow var(--duration-base) var(--ease-smooth);
-}
-
-.glass-pane::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  background: var(--glass-sheen);
-  pointer-events: none;
-  z-index: 0;
-}
-
-.glass-pane > * {
-  position: relative;
-  z-index: 1;
+  transition: box-shadow var(--duration-base) var(--ease-smooth);
 }
 
 .glass-card {
-  position: relative;
-  background: var(--glass-panel-bg);
+  background: var(--glass-shell-bg);
   backdrop-filter: var(--glass-blur-md);
   -webkit-backdrop-filter: var(--glass-blur-md);
-  border: 1px solid var(--glass-border);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-glass-sm);
   overflow: hidden;
-  transition: border-color var(--duration-fast) var(--ease-smooth),
-    transform var(--duration-base) var(--ease-spring),
-    box-shadow var(--duration-base) var(--ease-smooth);
+  transition: transform var(--duration-base) var(--ease-spring),
+    box-shadow var(--duration-base) var(--ease-smooth),
+    background var(--duration-fast) var(--ease-smooth);
 }
 
+/* Optical Specular Surface Sheen Layer */
+.glass-shell::before,
+.glass-pane::before,
 .glass-card::before {
   content: '';
   position: absolute;
@@ -197,19 +179,40 @@ textarea:disabled {
   z-index: 0;
 }
 
+/* Directional Prism Rim Highlight (Curved Crystal Lens Refraction) */
+.glass-shell::after,
+.glass-pane::after,
+.glass-card::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1px;
+  background: var(--glass-rim-gradient);
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  pointer-events: none;
+  z-index: 4;
+}
+
+.glass-shell > *,
+.glass-pane > *,
 .glass-card > * {
   position: relative;
   z-index: 1;
 }
 
+/* Soft Inner Translucent Tile (Zero Harsh Borders — HyperOS Clean Layering) */
 .glass-subcard {
   background: var(--glass-control-bg);
   border: 1px solid var(--glass-border-subtle);
   border-radius: var(--radius-md);
   padding: 12px 14px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
 }
 
-/* Custom Subtle Apple-style Scrollbars */
+/* Subtle Apple-style Scrollbars */
 .pane-scroll {
   flex: 1;
   min-height: 0;
@@ -222,8 +225,8 @@ textarea:disabled {
 .terminal-body::-webkit-scrollbar,
 .sidebar-nav::-webkit-scrollbar,
 .file-table-scroll::-webkit-scrollbar {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
 }
 
 .pane-scroll::-webkit-scrollbar-track,
@@ -237,18 +240,14 @@ textarea:disabled {
 .terminal-body::-webkit-scrollbar-thumb,
 .sidebar-nav::-webkit-scrollbar-thumb,
 .file-table-scroll::-webkit-scrollbar-thumb {
-  background: rgba(148, 163, 184, 0.24);
+  background: rgba(160, 185, 225, 0.26);
   border-radius: var(--radius-pill);
-  border: 2px solid transparent;
-  background-clip: padding-box;
 }
 
 .pane-scroll::-webkit-scrollbar-thumb:hover,
 .terminal-body::-webkit-scrollbar-thumb:hover,
 .file-table-scroll::-webkit-scrollbar-thumb:hover {
-  background: rgba(148, 163, 184, 0.44);
-  border: 2px solid transparent;
-  background-clip: padding-box;
+  background: rgba(160, 185, 225, 0.46);
 }
 
 @keyframes spin {
@@ -261,13 +260,13 @@ textarea:disabled {
 }
 
 @keyframes pulse-ring {
-  0% { transform: scale(0.7); opacity: 0.75; }
-  60% { transform: scale(1.8); opacity: 0; }
-  100% { transform: scale(1.8); opacity: 0; }
+  0% { transform: scale(0.75); opacity: 0.78; }
+  65% { transform: scale(1.9); opacity: 0; }
+  100% { transform: scale(1.9); opacity: 0; }
 }
 
 @keyframes glass-enter {
-  from { opacity: 0; transform: translateY(6px) scale(0.992); }
+  from { opacity: 0; transform: translateY(5px) scale(0.994); }
   to { opacity: 1; transform: translateY(0) scale(1); }
 }
 
