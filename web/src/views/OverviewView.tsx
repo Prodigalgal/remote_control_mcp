@@ -1,3 +1,4 @@
+import { useMemo, useState } from 'react'
 import {
   ActivityIcon,
   ChevronRightIcon,
@@ -12,6 +13,9 @@ import { MetricCard } from '../components/MetricCard'
 import { StatusBadge } from '../components/StatusBadge'
 import { EmptyState } from '../components/EmptyState'
 import { CopyButton } from '../components/CopyButton'
+import { MachineWorkbenchModal, type MachineWorkbenchTab } from '../components/MachineWorkbenchModal'
+import { TaskDetailModal, summarizeTaskCommand } from '../components/TaskDetailModal'
+import { UpgradeDetailModal } from '../components/UpgradeDetailModal'
 import type { PageId } from '../components/Sidebar'
 import type { Machine, Task, UpgradeCampaign } from '../api'
 import { matchesMachine, matchesTask } from '../utils'
@@ -23,18 +27,39 @@ import {
   getUpgradeTone,
   isTaskActive,
 } from '../lib/format'
-import { commandForDisplay } from '../commandDisplay'
 
 interface OverviewViewProps {
   onNavigate: (page: PageId, machineId?: string) => void
+  onEnroll: () => void
+  token: string
   rows: Machine[] | null
   tasks: Task[] | null
   upgrades: UpgradeCampaign[] | null
+  onRefresh: () => void
+  onMachineUpdated?: (machine: Machine) => void
   query: string
 }
 
-export function OverviewView({ onNavigate, rows, tasks, upgrades, query }: OverviewViewProps) {
-  const machines = rows ?? []
+export function OverviewView({
+  onNavigate,
+  onEnroll,
+  token,
+  rows,
+  tasks,
+  upgrades,
+  onRefresh,
+  onMachineUpdated,
+  query,
+}: OverviewViewProps) {
+  const [inspectedMachine, setInspectedMachine] = useState<{ machineId: string; tab: MachineWorkbenchTab } | null>(null)
+  const [inspectedTaskId, setInspectedTaskId] = useState('')
+  const [inspectedUpgradeId, setInspectedUpgradeId] = useState('')
+  const [localOverrides, setLocalOverrides] = useState<Record<string, Machine>>({})
+
+  const machines = useMemo(
+    () => (rows ?? []).map((machine) => localOverrides[machine.id] ?? machine),
+    [rows, localOverrides],
+  )
   const taskList = tasks ?? []
   const upgradeList = upgrades ?? []
 
@@ -48,7 +73,17 @@ export function OverviewView({ onNavigate, rows, tasks, upgrades, query }: Overv
   const activeUpgradeCount = upgradeList.filter((u) => ['running', 'paused'].includes(u.status)).length
   const latestUpgrade = upgradeList[0] ?? null
 
-  const machineNames = Object.fromEntries(machines.map((m) => [m.id, m.name]))
+  const machineNames = useMemo(() => Object.fromEntries(machines.map((m) => [m.id, m.name])), [machines])
+
+  const activeMachine = inspectedMachine
+    ? machines.find((m) => m.id === inspectedMachine.machineId) ?? null
+    : null
+  const activeTask = inspectedTaskId
+    ? taskList.find((t) => t.id === inspectedTaskId) ?? null
+    : null
+  const activeUpgrade = inspectedUpgradeId
+    ? upgradeList.find((u) => u.id === inspectedUpgradeId) ?? null
+    : null
 
   return (
     <div className="workspace view-enter">
@@ -96,7 +131,7 @@ export function OverviewView({ onNavigate, rows, tasks, upgrades, query }: Overv
             <FileCodeIcon size={14} />
             <span>文件</span>
           </button>
-          <button type="button" className="btn btn-secondary btn-sm" onClick={() => onNavigate('enrollment')}>
+          <button type="button" className="btn btn-secondary btn-sm" aria-haspopup="dialog" onClick={onEnroll}>
             <KeyIcon size={14} />
             <span>添加机器</span>
           </button>
@@ -137,13 +172,21 @@ export function OverviewView({ onNavigate, rows, tasks, upgrades, query }: Overv
                 </thead>
                 <tbody>
                   {filteredMachines.slice(0, 20).map((machine) => (
-                    <tr key={machine.id}>
+                    <tr
+                      key={machine.id}
+                      style={{ cursor: 'pointer' }}
+                      onClick={() => setInspectedMachine({ machineId: machine.id, tab: 'overview' })}
+                    >
                       <td>
                         <button
                           type="button"
                           className="row-select-btn"
-                          onClick={() => onNavigate('machines', machine.id)}
-                          title={`查看 ${machine.name} 详情`}
+                          aria-haspopup="dialog"
+                          onClick={(event) => {
+                            event.stopPropagation()
+                            setInspectedMachine({ machineId: machine.id, tab: 'overview' })
+                          }}
+                          title={`在气泡工作台中打开 ${machine.name}`}
                         >
                           <div>
                             <strong style={{ color: 'var(--text-primary)', fontSize: '12.5px', display: 'block' }}>
@@ -190,7 +233,7 @@ export function OverviewView({ onNavigate, rows, tasks, upgrades, query }: Overv
               <EmptyState
                 title="暂无匹配的机器节点"
                 description="添加机器或调整搜索关键词后，节点实时状态会在此呈现"
-                action={{ label: '添加机器', onClick: () => onNavigate('enrollment') }}
+                action={{ label: '添加机器', onClick: onEnroll }}
               />
             )}
           </div>
@@ -220,13 +263,14 @@ export function OverviewView({ onNavigate, rows, tasks, upgrades, query }: Overv
                 <div className="feed-list">
                   {filteredTasks.slice(0, 14).map((task) => {
                     const active = isTaskActive(task.status)
-                    const summary = commandForDisplay(task.command || task.kind)
+                    const summary = summarizeTaskCommand(task)
                     return (
                       <button
                         key={task.id}
                         type="button"
                         className="feed-item"
-                        onClick={() => onNavigate('tasks')}
+                        aria-haspopup="dialog"
+                        onClick={() => setInspectedTaskId(task.id)}
                       >
                         <div className="feed-item-top">
                           <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
@@ -276,14 +320,26 @@ export function OverviewView({ onNavigate, rows, tasks, upgrades, query }: Overv
                   />
                 )}
               </div>
-              <button
-                type="button"
-                className="btn btn-ghost btn-xs"
-                onClick={() => onNavigate('upgrades')}
-              >
-                <span>管理升级</span>
-                <ChevronRightIcon size={13} />
-              </button>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                {latestUpgrade && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-xs"
+                    aria-haspopup="dialog"
+                    onClick={() => setInspectedUpgradeId(latestUpgrade.id)}
+                  >
+                    <span>详情</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-xs"
+                  onClick={() => onNavigate('upgrades')}
+                >
+                  <span>管理升级</span>
+                  <ChevronRightIcon size={13} />
+                </button>
+              </div>
             </div>
             {latestUpgrade && (() => {
               const done = latestUpgrade.targets.filter((t) => t.status === 'completed').length
@@ -291,12 +347,27 @@ export function OverviewView({ onNavigate, rows, tasks, upgrades, query }: Overv
               const eligible = latestUpgrade.summary?.eligible ?? latestUpgrade.targets.length - deferred
               const percent = eligible ? Math.round((done * 100) / eligible) : 0
               return (
-                <div className="pane-body" style={{ padding: '10px 14px', display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <div
+                  className="pane-body clickable-card"
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => setInspectedUpgradeId(latestUpgrade.id)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter' || event.key === ' ') {
+                      event.preventDefault()
+                      setInspectedUpgradeId(latestUpgrade.id)
+                    }
+                  }}
+                  style={{ padding: '10px 14px', display: 'flex', flexDirection: 'column', gap: 6 }}
+                >
                   <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11.5px', color: 'var(--text-secondary)' }}>
                     <span className="tabular">
                       本轮验证 {done}/{eligible} 台{deferred > 0 ? ` · 待补更 ${deferred} 台` : ''}
                     </span>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <div
+                      style={{ display: 'flex', alignItems: 'center', gap: 8 }}
+                      onClick={(event) => event.stopPropagation()}
+                    >
                       <CopyButton text={latestUpgrade.id} label="ID" size="sm" />
                       <strong className="tabular" style={{ color: 'var(--text-primary)' }}>{eligible ? `${percent}%` : '—'}</strong>
                     </div>
@@ -310,6 +381,44 @@ export function OverviewView({ onNavigate, rows, tasks, upgrades, query }: Overv
           </section>
         </div>
       </div>
+
+      {/* In-Place Modals: Zero Page Jumps from Overview */}
+      <MachineWorkbenchModal
+        machine={activeMachine}
+        token={token}
+        tasks={taskList}
+        initialTab={inspectedMachine?.tab ?? 'overview'}
+        onClose={() => setInspectedMachine(null)}
+        onMachineUpdated={(updated) => {
+          setLocalOverrides((prev) => ({ ...prev, [updated.id]: updated }))
+          onMachineUpdated?.(updated)
+        }}
+        onRefresh={onRefresh}
+      />
+
+      <TaskDetailModal
+        task={activeTask}
+        machineName={activeTask ? (machineNames[activeTask.machineId] ?? activeTask.machineId) : ''}
+        token={token}
+        onClose={() => setInspectedTaskId('')}
+        onRefresh={onRefresh}
+        onInspectMachine={(machineId) => {
+          setInspectedTaskId('')
+          setInspectedMachine({ machineId, tab: 'overview' })
+        }}
+      />
+
+      <UpgradeDetailModal
+        campaign={activeUpgrade}
+        machines={machines}
+        token={token}
+        onClose={() => setInspectedUpgradeId('')}
+        onRefresh={onRefresh}
+        onInspectMachine={(machineId) => {
+          setInspectedUpgradeId('')
+          setInspectedMachine({ machineId, tab: 'overview' })
+        }}
+      />
     </div>
   )
 }

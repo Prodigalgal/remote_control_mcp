@@ -10,7 +10,7 @@ interface AuthGateProps {
 
 /** Public Liquid Glass shell; business data stays locked until Center auth succeeds. */
 export function AuthGate({ initialToken, loading, onSubmit }: AuthGateProps) {
-  const { resolvedTheme, toggleTheme } = useTheme()
+  const { resolvedMode, toggleMode } = useTheme()
   const [draft, setDraft] = useState(initialToken)
   const [revealed, setRevealed] = useState(false)
 
@@ -32,11 +32,11 @@ export function AuthGate({ initialToken, loading, onSubmit }: AuthGateProps) {
           <button
             type="button"
             className="icon-btn"
-            onClick={toggleTheme}
-            title={resolvedTheme === 'dark' ? '切换浅色凝霜液态玻璃' : '切换深色琉璃液态玻璃'}
-            aria-label={resolvedTheme === 'dark' ? '切换浅色凝霜主题' : '切换深色琉璃主题'}
+            onClick={toggleMode}
+            title={resolvedMode === 'dark' ? '切换为浅色模式' : '切换为深色模式'}
+            aria-label={resolvedMode === 'dark' ? '切换为浅色模式' : '切换为深色模式'}
           >
-            {resolvedTheme === 'dark' ? <SunIcon size={15} /> : <MoonIcon size={15} />}
+            {resolvedMode === 'dark' ? <SunIcon size={15} /> : <MoonIcon size={15} />}
           </button>
         </div>
 

@@ -2,7 +2,6 @@ import React from 'react'
 import {
   FileCodeIcon,
   HomeIcon,
-  KeyIcon,
   LockIcon,
   RocketIcon,
   ServerIcon,
@@ -17,7 +16,6 @@ export type PageId =
   | 'tasks'
   | 'artifacts'
   | 'audit'
-  | 'enrollment'
   | 'access'
   | 'upgrades'
   | 'settings'
@@ -33,7 +31,6 @@ export const NAV_ITEMS: NavItem[] = [
   { id: 'overview', label: '总览', group: '工作台', icon: HomeIcon },
   { id: 'machines', label: '机器', group: '节点与运维', icon: ServerIcon },
   { id: 'upgrades', label: '更新', group: '节点与运维', icon: RocketIcon },
-  { id: 'enrollment', label: '添加机器', group: '节点与运维', icon: KeyIcon },
   { id: 'tasks', label: '任务记录', group: '执行与文件', icon: TerminalIcon },
   { id: 'artifacts', label: '文件与工件', group: '执行与文件', icon: FileCodeIcon },
   { id: 'access', label: '连接凭证', group: '安全与系统', icon: LockIcon },

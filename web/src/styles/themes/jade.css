@@ -1,0 +1,103 @@
+/* ==========================================================================
+   Theme 3: jade — 森屿青瓷 (Jade Ceramic)
+   Botanical satin-ceramic surfaces with soft celadon & emerald harmony (Dark + Light).
+   ========================================================================== */
+
+:root[data-theme="jade"] {
+  --backdrop-orbs-opacity: 0.48;
+  --backdrop-grain-opacity: 0.014;
+  --glass-sheen-opacity: 0;
+  --glass-rim-opacity: 0;
+  --surface-border-width: 1px;
+  --glass-blur-sm: blur(8px);
+  --glass-blur-md: blur(14px);
+  --glass-blur-lg: blur(20px);
+}
+
+/* Jade Ceramic · Dark (Pine Forest Jade) */
+:root[data-theme="jade"][data-mode="dark"] {
+  --accent-primary: #14c98f;
+  --accent-primary-hover: #32dfa7;
+  --accent-primary-soft: rgba(20, 201, 143, 0.18);
+  --accent-primary-border: rgba(64, 224, 172, 0.40);
+  --accent-primary-glow: rgba(20, 201, 143, 0.32);
+  --accent-cyan: #3adcd0;
+
+  --bg-canvas: #071412;
+  --bg-mesh-base: linear-gradient(145deg, #061311 0%, #0b1e1b 55%, #09181c 100%);
+  --bg-orb-1: radial-gradient(50vmax 42vmax at 12% 10%, rgba(16, 185, 129, 0.32) 0%, transparent 68%);
+  --bg-orb-2: radial-gradient(46vmax 40vmax at 88% 84%, rgba(20, 160, 170, 0.26) 0%, transparent 68%);
+
+  --glass-shell-bg: rgba(12, 30, 27, 0.90);
+  --glass-panel-bg: rgba(13, 33, 30, 0.88);
+  --glass-panel-elevated: rgba(19, 44, 40, 0.92);
+  --glass-control-bg: rgba(210, 255, 240, 0.065);
+  --glass-control-hover: rgba(210, 255, 240, 0.12);
+  --glass-control-active: rgba(20, 201, 143, 0.22);
+  --glass-input-bg: #081816;
+  --glass-input-focus-bg: #0a1f1c;
+  --glass-table-head-bg: #0c221e;
+  --glass-row-hover: rgba(20, 201, 143, 0.07);
+  --glass-row-selected: rgba(20, 201, 143, 0.18);
+  --glass-dialog-bg: #102a26;
+  --glass-code-bg: #051210;
+
+  --glass-border: rgba(130, 210, 186, 0.18);
+  --glass-border-subtle: rgba(130, 210, 186, 0.10);
+  --glass-border-strong: rgba(130, 210, 186, 0.30);
+
+  --text-primary: #eefbf7;
+  --text-secondary: #bad6ce;
+  --text-tertiary: #7fa79c;
+  --text-muted: #5a8277;
+  --text-on-accent: #042117;
+
+  --select-option-bg: #0d231f;
+  --select-option-text: #eefbf7;
+
+  --shadow-accent-btn: 0 6px 18px -5px rgba(20, 201, 143, 0.46);
+  --focus-ring: 0 0 0 2px #071412, 0 0 0 4px var(--accent-primary);
+}
+
+/* Jade Ceramic · Light (Celadon Dew Porcelain) */
+:root[data-theme="jade"][data-mode="light"] {
+  --accent-primary: #0b8a62;
+  --accent-primary-hover: #10a375;
+  --accent-primary-soft: rgba(11, 138, 98, 0.11);
+  --accent-primary-border: rgba(11, 138, 98, 0.30);
+  --accent-primary-glow: rgba(11, 138, 98, 0.22);
+  --accent-cyan: #0d9488;
+
+  --bg-canvas: #edf4f1;
+  --bg-mesh-base: linear-gradient(145deg, #ebf4f0 0%, #f3f8f6 52%, #e9f2f2 100%);
+  --bg-orb-1: radial-gradient(50vmax 42vmax at 12% 10%, rgba(52, 211, 153, 0.22) 0%, transparent 68%);
+  --bg-orb-2: radial-gradient(46vmax 40vmax at 88% 86%, rgba(45, 212, 191, 0.20) 0%, transparent 68%);
+
+  --glass-shell-bg: rgba(252, 255, 253, 0.92);
+  --glass-panel-bg: rgba(255, 255, 255, 0.92);
+  --glass-panel-elevated: #f5fbf8;
+  --glass-control-bg: #edf5f1;
+  --glass-control-hover: #e1eee8;
+  --glass-control-active: #ffffff;
+  --glass-input-bg: #f9fcfb;
+  --glass-input-focus-bg: #ffffff;
+  --glass-table-head-bg: #f1f8f5;
+  --glass-row-hover: rgba(11, 138, 98, 0.05);
+  --glass-row-selected: rgba(11, 138, 98, 0.11);
+  --glass-dialog-bg: #ffffff;
+
+  --glass-border: #d2e4dc;
+  --glass-border-subtle: #e2eee8;
+  --glass-border-strong: #b4d1c4;
+
+  --text-primary: #10241e;
+  --text-secondary: #315046;
+  --text-tertiary: #597b70;
+  --text-muted: #7f9e93;
+  --text-on-accent: #ffffff;
+
+  --select-option-bg: #ffffff;
+  --select-option-text: #10241e;
+
+  --shadow-accent-btn: 0 6px 18px -5px rgba(11, 138, 98, 0.36);
+}

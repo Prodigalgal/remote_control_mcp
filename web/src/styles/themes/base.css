@@ -1,0 +1,178 @@
+/* ==========================================================================
+   Shared Color Mode Baselines ([data-mode="dark" | "light"])
+   Theme stylesheets define visual material + palette for BOTH modes.
+   Material hooks allow each theme to opt in/out of glass blur, aurora orbs,
+   specular sheen, prism rims, or crisp 1px architectural borders.
+   ========================================================================== */
+
+:root,
+:root[data-mode="dark"] {
+  color-scheme: dark;
+
+  /* Default Material Hooks (overridden per theme) */
+  --backdrop-orbs-opacity: 0;
+  --backdrop-grain-opacity: 0;
+  --glass-sheen-opacity: 0;
+  --glass-rim-opacity: 0;
+  --surface-border-width: 1px;
+  --bg-orb-1: none;
+  --bg-orb-2: none;
+  --bg-orb-3: none;
+  --bg-orb-4: none;
+  --bg-orb-5: none;
+
+  /* Shared Dark Semantic Status Palette */
+  --accent-cyan: #5ce1ff;
+  --accent-cyan-soft: rgba(92, 225, 255, 0.16);
+  --accent-cyan-border: rgba(92, 225, 255, 0.36);
+  --accent-emerald: #34e07a;
+  --accent-emerald-soft: rgba(52, 224, 122, 0.16);
+  --accent-emerald-border: rgba(52, 224, 122, 0.36);
+  --accent-amber: #ffb340;
+  --accent-amber-soft: rgba(255, 179, 64, 0.17);
+  --accent-amber-border: rgba(255, 179, 64, 0.38);
+  --accent-rose: #ff5e6c;
+  --accent-rose-soft: rgba(255, 94, 108, 0.18);
+  --accent-rose-border: rgba(255, 94, 108, 0.40);
+  --accent-purple: #c57bff;
+  --accent-purple-soft: rgba(197, 123, 255, 0.18);
+  --accent-purple-border: rgba(197, 123, 255, 0.40);
+
+  /* Shared Dark Controls & Specular Helpers */
+  --glass-control-bg: rgba(255, 255, 255, 0.065);
+  --glass-control-hover: rgba(255, 255, 255, 0.12);
+  --glass-control-active: linear-gradient(180deg, rgba(255, 255, 255, 0.20) 0%, rgba(255, 255, 255, 0.11) 100%);
+  --glass-row-hover: rgba(255, 255, 255, 0.055);
+  --glass-code-bg: rgba(8, 12, 22, 0.88);
+  --glass-scrim: rgba(4, 8, 18, 0.60);
+
+  --glass-rim-gradient: linear-gradient(
+    138deg,
+    rgba(255, 255, 255, 0.52) 0%,
+    rgba(255, 255, 255, 0.20) 22%,
+    rgba(255, 255, 255, 0.07) 52%,
+    rgba(255, 255, 255, 0.14) 82%,
+    rgba(255, 255, 255, 0.34) 100%
+  );
+  --glass-rim-pill: linear-gradient(
+    145deg,
+    rgba(255, 255, 255, 0.52) 0%,
+    rgba(255, 255, 255, 0.12) 45%,
+    rgba(255, 255, 255, 0.26) 100%
+  );
+  --glass-border: rgba(255, 255, 255, 0.13);
+  --glass-border-subtle: rgba(255, 255, 255, 0.08);
+  --glass-border-strong: rgba(255, 255, 255, 0.24);
+  --glass-specular-top: rgba(255, 255, 255, 0.18);
+  --glass-specular-side: rgba(255, 255, 255, 0.10);
+  --glass-specular-bottom: rgba(0, 0, 0, 0.35);
+  --glass-sheen: linear-gradient(
+    142deg,
+    rgba(255, 255, 255, 0.16) 0%,
+    rgba(255, 255, 255, 0.035) 28%,
+    rgba(255, 255, 255, 0) 58%,
+    rgba(255, 255, 255, 0.05) 100%
+  );
+
+  /* Dark Typography Ladder (WCAG AA >= 4.5:1) */
+  --text-primary: #f5f7fb;
+  --text-secondary: #c4cfdf;
+  --text-tertiary: #8d9cb2;
+  --text-muted: #69788f;
+  --text-on-accent: #ffffff;
+
+  --select-option-bg: #151b26;
+  --select-option-text: #f5f7fb;
+  --btn-primary-bg: linear-gradient(180deg, var(--accent-primary-hover) 0%, var(--accent-primary) 100%);
+  --accent-surface-tint: linear-gradient(155deg, var(--accent-primary-soft) 0%, transparent 100%), var(--glass-control-bg);
+
+  --shadow-glass-sm: 0 2px 8px -2px rgba(0, 0, 0, 0.34);
+  --shadow-glass-md: 0 12px 30px -10px rgba(0, 0, 0, 0.48), 0 2px 6px rgba(0, 0, 0, 0.24);
+  --shadow-glass-lg: 0 24px 56px -12px rgba(0, 0, 0, 0.64), 0 6px 18px rgba(0, 0, 0, 0.36);
+
+  --focus-ring: 0 0 0 2px rgba(10, 14, 24, 0.92), 0 0 0 4px var(--accent-primary);
+}
+
+:root[data-mode="light"] {
+  color-scheme: light;
+
+  --backdrop-orbs-opacity: 0;
+  --backdrop-grain-opacity: 0;
+  --glass-sheen-opacity: 0;
+  --glass-rim-opacity: 0;
+  --surface-border-width: 1px;
+  --bg-orb-1: none;
+  --bg-orb-2: none;
+  --bg-orb-3: none;
+  --bg-orb-4: none;
+  --bg-orb-5: none;
+
+  /* Shared Light Semantic Status Palette */
+  --accent-cyan: #0284c7;
+  --accent-cyan-soft: rgba(2, 132, 199, 0.12);
+  --accent-cyan-border: rgba(2, 132, 199, 0.28);
+  --accent-emerald: #138a3f;
+  --accent-emerald-soft: rgba(19, 138, 63, 0.11);
+  --accent-emerald-border: rgba(19, 138, 63, 0.28);
+  --accent-amber: #b85d00;
+  --accent-amber-soft: rgba(184, 93, 0, 0.11);
+  --accent-amber-border: rgba(184, 93, 0, 0.28);
+  --accent-rose: #d1283c;
+  --accent-rose-soft: rgba(209, 40, 60, 0.11);
+  --accent-rose-border: rgba(209, 40, 60, 0.28);
+  --accent-purple: #7c3aed;
+  --accent-purple-soft: rgba(124, 58, 237, 0.11);
+  --accent-purple-border: rgba(124, 58, 237, 0.28);
+
+  --glass-control-bg: rgba(15, 23, 42, 0.04);
+  --glass-control-hover: rgba(15, 23, 42, 0.075);
+  --glass-control-active: #ffffff;
+  --glass-row-hover: rgba(15, 23, 42, 0.035);
+  --glass-code-bg: #111827;
+  --glass-scrim: rgba(15, 23, 42, 0.30);
+
+  --glass-rim-gradient: linear-gradient(
+    138deg,
+    rgba(255, 255, 255, 1) 0%,
+    rgba(255, 255, 255, 0.68) 28%,
+    rgba(130, 155, 200, 0.18) 58%,
+    rgba(255, 255, 255, 0.85) 100%
+  );
+  --glass-rim-pill: linear-gradient(
+    145deg,
+    rgba(255, 255, 255, 1) 0%,
+    rgba(15, 23, 42, 0.08) 52%,
+    rgba(255, 255, 255, 0.92) 100%
+  );
+  --glass-border: rgba(15, 23, 42, 0.10);
+  --glass-border-subtle: rgba(15, 23, 42, 0.075);
+  --glass-border-strong: rgba(15, 23, 42, 0.18);
+  --glass-specular-top: rgba(255, 255, 255, 0.96);
+  --glass-specular-side: rgba(255, 255, 255, 0.72);
+  --glass-specular-bottom: rgba(15, 23, 42, 0.06);
+  --glass-sheen: linear-gradient(
+    142deg,
+    rgba(255, 255, 255, 0.72) 0%,
+    rgba(255, 255, 255, 0.18) 32%,
+    rgba(255, 255, 255, 0) 64%,
+    rgba(255, 255, 255, 0.34) 100%
+  );
+
+  /* Light Typography Ladder (WCAG AA >= 4.5:1) */
+  --text-primary: #0f172a;
+  --text-secondary: #334155;
+  --text-tertiary: #64748b;
+  --text-muted: #94a3b8;
+  --text-on-accent: #ffffff;
+
+  --select-option-bg: #ffffff;
+  --select-option-text: #0f172a;
+  --btn-primary-bg: linear-gradient(180deg, var(--accent-primary-hover) 0%, var(--accent-primary) 100%);
+  --accent-surface-tint: linear-gradient(155deg, var(--accent-primary-soft) 0%, transparent 100%), var(--glass-control-bg);
+
+  --shadow-glass-sm: 0 1px 3px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
+  --shadow-glass-md: 0 10px 28px -10px rgba(15, 23, 42, 0.11), 0 2px 6px rgba(15, 23, 42, 0.05);
+  --shadow-glass-lg: 0 24px 56px -14px rgba(15, 23, 42, 0.20), 0 6px 16px rgba(15, 23, 42, 0.08);
+
+  --focus-ring: 0 0 0 2px rgba(255, 255, 255, 0.96), 0 0 0 4px var(--accent-primary);
+}

@@ -44,14 +44,16 @@ body::before {
     var(--bg-orb-3),
     var(--bg-orb-4),
     var(--bg-orb-5);
+  opacity: var(--backdrop-orbs-opacity, 1);
   filter: blur(24px) saturate(135%);
   transform: translateZ(0);
+  transition: opacity var(--duration-base) var(--ease-smooth);
 }
 
 /* Subtle Optical Crystal Micro-Grain (Eliminates Gradient Banding) */
 body::after {
   inset: 0;
-  opacity: 0.032;
+  opacity: var(--backdrop-grain-opacity, 0.032);
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)' opacity='1'/%3E%3C/svg%3E");
   mix-blend-mode: overlay;
 }
@@ -129,7 +131,7 @@ textarea:disabled {
 .glass-pane,
 .glass-card {
   position: relative;
-  border: 0;
+  border: var(--surface-border-width, 0px) solid var(--glass-border);
   isolation: isolate;
 }
 
@@ -166,7 +168,7 @@ textarea:disabled {
     background var(--duration-fast) var(--ease-smooth);
 }
 
-/* Optical Specular Surface Sheen Layer */
+/* Optical Specular Surface Sheen Layer (enabled per theme via --glass-sheen-opacity) */
 .glass-shell::before,
 .glass-pane::before,
 .glass-card::before {
@@ -175,11 +177,12 @@ textarea:disabled {
   inset: 0;
   border-radius: inherit;
   background: var(--glass-sheen);
+  opacity: var(--glass-sheen-opacity, 1);
   pointer-events: none;
   z-index: 0;
 }
 
-/* Directional Prism Rim Highlight (Curved Crystal Lens Refraction) */
+/* Directional Prism Rim Highlight (enabled per theme via --glass-rim-opacity) */
 .glass-shell::after,
 .glass-pane::after,
 .glass-card::after {
@@ -189,6 +192,7 @@ textarea:disabled {
   border-radius: inherit;
   padding: 1px;
   background: var(--glass-rim-gradient);
+  opacity: var(--glass-rim-opacity, 1);
   -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
   -webkit-mask-composite: xor;
   mask-composite: exclude;

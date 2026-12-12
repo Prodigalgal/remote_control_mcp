@@ -17,6 +17,7 @@ import { Sidebar, type PageId } from './components/Sidebar'
 import { Topbar } from './components/Topbar'
 import { AuthGate } from './components/AuthGate'
 import { CommandPalette } from './components/CommandPalette'
+import { EnrollMachineModal } from './components/EnrollMachineModal'
 import { useToast } from './components/ToastProvider'
 import { isTaskActive } from './lib/format'
 import { OverviewView } from './views/OverviewView'
@@ -24,7 +25,6 @@ import { MachinesView } from './views/MachinesView'
 import { TasksView } from './views/TasksView'
 import { ArtifactsView } from './views/ArtifactsView'
 import { AuditView } from './views/AuditView'
-import { EnrollmentView } from './views/EnrollmentView'
 import { AccessControlView } from './views/AccessControlView'
 import { UpgradesView } from './views/UpgradesView'
 import { SettingsView } from './views/SettingsView'
@@ -34,8 +34,10 @@ export default function App() {
   const [page, setPage] = useState<PageId>('overview')
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
   const [paletteOpen, setPaletteOpen] = useState(false)
+  const [enrollOpen, setEnrollOpen] = useState(false)
   const [search, setSearch] = useState('')
   const [focusedMachineId, setFocusedMachineId] = useState('')
+  const [inspectMachineId, setInspectMachineId] = useState('')
   const [adminToken, setAdminToken] = useState('')
   const [authenticated, setAuthenticated] = useState(false)
   const [centerReachable, setCenterReachable] = useState(false)
@@ -57,6 +59,7 @@ export default function App() {
 
   const navigate = useCallback((next: PageId, machineId?: string) => {
     if (machineId !== undefined) setFocusedMachineId(machineId)
+    setInspectMachineId(next === 'machines' && machineId ? machineId : '')
     setPage(next)
     setMobileNavOpen(false)
   }, [])
@@ -285,9 +288,17 @@ export default function App() {
             {page === 'overview' && (
               <OverviewView
                 onNavigate={navigate}
+                onEnroll={() => setEnrollOpen(true)}
+                token={adminToken}
                 rows={liveMachines}
                 tasks={liveTasks}
                 upgrades={liveUpgrades}
+                onRefresh={() => void refresh()}
+                onMachineUpdated={(updated) => {
+                  setLiveMachines((current) =>
+                    current ? current.map((item) => (item.id === updated.id ? updated : item)) : current,
+                  )
+                }}
                 query={search}
               />
             )}
@@ -295,14 +306,17 @@ export default function App() {
             {page === 'machines' && (
               <MachinesView
                 rows={liveMachines}
+                tasks={liveTasks}
                 token={adminToken}
-                onEnroll={() => navigate('enrollment')}
-                onNavigate={navigate}
+                onEnroll={() => setEnrollOpen(true)}
+                onRefresh={() => void refresh()}
                 onMachineUpdated={(updated) => {
                   setLiveMachines((current) =>
                     current ? current.map((item) => (item.id === updated.id ? updated : item)) : current,
                   )
                 }}
+                initialInspectMachineId={inspectMachineId}
+                onConsumeInitialInspect={() => setInspectMachineId('')}
                 query={search}
               />
             )}
@@ -313,6 +327,11 @@ export default function App() {
                 machines={liveMachines ?? []}
                 adminToken={adminToken}
                 onRefresh={() => void refresh()}
+                onMachineUpdated={(updated) => {
+                  setLiveMachines((current) =>
+                    current ? current.map((item) => (item.id === updated.id ? updated : item)) : current,
+                  )
+                }}
                 query={search}
                 initialMachineId={focusedMachineId}
               />
@@ -331,16 +350,15 @@ export default function App() {
               <AuditView
                 rows={liveAudit}
                 machines={liveMachines ?? []}
+                tasks={liveTasks}
                 token={adminToken}
                 onRefresh={() => void refresh()}
+                onMachineUpdated={(updated) => {
+                  setLiveMachines((current) =>
+                    current ? current.map((item) => (item.id === updated.id ? updated : item)) : current,
+                  )
+                }}
                 query={search}
-              />
-            )}
-
-            {page === 'enrollment' && (
-              <EnrollmentView
-                adminToken={adminToken}
-                releases={liveReleases}
               />
             )}
 
@@ -357,8 +375,14 @@ export default function App() {
                 rows={liveUpgrades}
                 releases={liveReleases}
                 machines={liveMachines ?? []}
+                tasks={liveTasks}
                 onRefresh={() => void refresh()}
                 onRefreshReleases={() => void refresh(adminToken, true, true)}
+                onMachineUpdated={(updated) => {
+                  setLiveMachines((current) =>
+                    current ? current.map((item) => (item.id === updated.id ? updated : item)) : current,
+                  )
+                }}
                 query={search}
               />
             )}
@@ -366,8 +390,6 @@ export default function App() {
             {page === 'settings' && (
               <SettingsView
                 token={adminToken}
-                machines={liveMachines ?? []}
-                initialMachineId={focusedMachineId}
                 onTokenChange={setAdminToken}
                 onRefresh={() => void refresh()}
               />
@@ -376,10 +398,18 @@ export default function App() {
         </main>
       </div>
 
+      <EnrollMachineModal
+        open={enrollOpen}
+        adminToken={adminToken}
+        releases={liveReleases}
+        onClose={() => setEnrollOpen(false)}
+      />
+
       <CommandPalette
         open={paletteOpen}
         onClose={() => setPaletteOpen(false)}
         onNavigate={(next) => navigate(next)}
+        onEnroll={() => setEnrollOpen(true)}
         onRefresh={() => void refresh(adminToken, true, true)}
         onQuickFilter={(text) => setSearch(text)}
         machines={liveMachines ?? []}

@@ -1,0 +1,88 @@
+/* ==========================================================================
+   Universal High-Contrast / Reduced-Transparency Overrides (All Themes)
+   Imported LAST in ./index.css so it cleanly overrides every theme's blur,
+   orbs, sheen, and translucent fills while respecting [data-mode].
+   ========================================================================== */
+
+:root[data-mode="dark"][data-high-contrast="true"],
+:root[data-high-contrast="true"] {
+  --backdrop-orbs-opacity: 0;
+  --backdrop-grain-opacity: 0;
+  --glass-sheen-opacity: 0;
+  --glass-rim-opacity: 0;
+  --surface-border-width: 1px;
+  --glass-blur-sm: none;
+  --glass-blur-md: none;
+  --glass-blur-lg: none;
+  --bg-mesh-base: #0a0e17;
+  --glass-shell-bg: #111726;
+  --glass-panel-bg: #141c2e;
+  --glass-panel-elevated: #1c2740;
+  --glass-control-bg: #1e2a45;
+  --glass-control-hover: #28385c;
+  --glass-input-bg: #0b101d;
+  --glass-input-focus-bg: #0f1628;
+  --glass-table-head-bg: #11192b;
+  --glass-dialog-bg: #141c2e;
+  --glass-border: #3a4a6b;
+  --glass-border-subtle: #273452;
+  --glass-border-strong: #5a7099;
+  --text-primary: #ffffff;
+  --text-secondary: #dce5f5;
+  --text-tertiary: #b0c2de;
+}
+
+:root[data-mode="light"][data-high-contrast="true"] {
+  --backdrop-orbs-opacity: 0;
+  --backdrop-grain-opacity: 0;
+  --glass-sheen-opacity: 0;
+  --glass-rim-opacity: 0;
+  --surface-border-width: 1px;
+  --glass-blur-sm: none;
+  --glass-blur-md: none;
+  --glass-blur-lg: none;
+  --bg-mesh-base: #eef2f6;
+  --glass-shell-bg: #ffffff;
+  --glass-panel-bg: #ffffff;
+  --glass-panel-elevated: #ffffff;
+  --glass-control-bg: #eef2f7;
+  --glass-control-hover: #dfe6f0;
+  --glass-input-bg: #ffffff;
+  --glass-input-focus-bg: #ffffff;
+  --glass-table-head-bg: #f1f5f9;
+  --glass-dialog-bg: #ffffff;
+  --glass-border: #94a3b8;
+  --glass-border-subtle: #cbd5e1;
+  --glass-border-strong: #64748b;
+  --text-primary: #020617;
+  --text-secondary: #1e293b;
+  --text-tertiary: #334155;
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  :root,
+  :root[data-mode="dark"] {
+    --backdrop-orbs-opacity: 0;
+    --glass-sheen-opacity: 0;
+    --glass-blur-sm: none;
+    --glass-blur-md: none;
+    --glass-blur-lg: none;
+    --surface-border-width: 1px;
+    --glass-shell-bg: #111726;
+    --glass-panel-bg: #141c2e;
+    --glass-panel-elevated: #1c2740;
+    --glass-dialog-bg: #141c2e;
+  }
+  :root[data-mode="light"] {
+    --backdrop-orbs-opacity: 0;
+    --glass-sheen-opacity: 0;
+    --glass-blur-sm: none;
+    --glass-blur-md: none;
+    --glass-blur-lg: none;
+    --surface-border-width: 1px;
+    --glass-shell-bg: #ffffff;
+    --glass-panel-bg: #ffffff;
+    --glass-panel-elevated: #ffffff;
+    --glass-dialog-bg: #ffffff;
+  }
+}

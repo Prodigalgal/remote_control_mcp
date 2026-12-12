@@ -40,6 +40,14 @@ async function setup(page) {
       metadataUpdates.push({ machineId: target.id, tags: [...target.tags], description: target.description })
       return json(target)
     }
+    const configMatch = path.match(/^\/api\/v1\/admin\/machines\/([^/]+)\/config$/)
+    if (configMatch) {
+      if (request.method() === 'PUT') {
+        const body = request.postDataJSON()
+        return json({ generation: (body.expected_generation ?? 1) + 1, poll_interval_ms: body.poll_interval_ms ?? 2000, max_concurrency: body.max_concurrency ?? 4 })
+      }
+      return json({ generation: 2, poll_interval_ms: 1500, max_concurrency: 4 })
+    }
     if (path === '/api/v1/admin/releases') return json({ items: [], available: true })
     if (path === '/api/v1/admin/oauth/clients') {
       if (request.method() === 'GET') return json(oauthInventory())
@@ -241,22 +249,73 @@ test('multiple OAuth clients and RFC 7591 DCR toggle can be managed independentl
   await expect(page.locator('[data-client-id="rcm-oauth-client-2"]')).toBeVisible()
 })
 
-test('machine semantic tags and description can be edited and searched in MachinesView', async ({ page }) => {
+test('machine workbench modal switches overview, files, tasks, and runtime tabs in place without leaving MachinesView', async ({ page }) => {
   const fixture = await setup(page)
   await page.getByRole('button', { name: '机器', exact: true }).click()
-  await expect(page.getByLabel('AI 语义名片')).toBeVisible()
-  await expect(page.getByLabel('机器语义标签')).toHaveValue('主力开发机')
-  await expect(page.getByLabel('机器用途备注')).toHaveValue('默认测试开发节点')
+  await expect(page.locator('aside[aria-label="机器节点详情"]')).toHaveCount(0)
+  await expect(page.locator('dialog')).toHaveCount(0)
 
-  await page.getByRole('button', { name: '+ 个人电脑' }).click()
-  await page.getByLabel('机器用途备注').fill('主力 Windows 个人电脑，桌面存有月度财务报表')
-  await page.getByRole('button', { name: '保存语义名片' }).click()
+  await page.locator('.data-table tbody tr').first().getByRole('button', { name: '详情', exact: true }).click()
+  const dialog = page.locator('dialog')
+  await expect(dialog).toBeVisible()
+  await expect(dialog.getByLabel('AI 语义名片')).toBeVisible()
+  await expect(dialog.getByLabel('机器语义标签')).toHaveValue('主力开发机')
+  await expect(dialog.getByLabel('机器用途备注')).toHaveValue('默认测试开发节点')
 
+  await dialog.getByRole('button', { name: '+ 个人电脑' }).click()
+  await dialog.getByLabel('机器用途备注').fill('主力 Windows 个人电脑，桌面存有月度财务报表')
+  await dialog.getByRole('button', { name: '保存语义名片' }).click()
+
+  // Switch to Files, Tasks, and Runtime tabs inside the same modal without navigating away.
+  await dialog.getByRole('tab', { name: /浏览文件/ }).click()
+  await expect(dialog.locator('.file-table tbody tr')).toHaveCount(25)
+  await expect(dialog.getByLabel('选择文件管理机器')).toHaveCount(0)
+
+  await dialog.getByRole('tab', { name: /下发任务/ }).click()
+  await expect(dialog.getByLabel('机器任务执行工作台')).toBeVisible()
+
+  await dialog.getByRole('tab', { name: /运行时参数/ }).click()
+  await expect(dialog.getByLabel('机器运行时参数')).toBeVisible()
+  await expect(dialog.locator('#wb-poll-interval')).toHaveValue('1500')
+
+  await dialog.getByRole('button', { name: '关闭', exact: true }).click()
+  await expect(page.locator('dialog')).toHaveCount(0)
+
+  // Still on MachinesView with updated metadata visible.
+  await expect(page.locator('section[aria-label="已注册机器列表"]')).toBeVisible()
   await expect(page.locator('.data-table tbody tr').first()).toContainText('个人电脑')
+  await expect(page.locator('.data-table tbody tr').first()).toContainText('主力 Windows 个人电脑')
   expect(fixture.metadataUpdates).toHaveLength(1)
   expect(fixture.metadataUpdates[0]).toEqual({
     machineId: 'machine-0',
     tags: ['主力开发机', '个人电脑'],
     description: '主力 Windows 个人电脑，桌面存有月度财务报表',
   })
+})
+
+test('orthogonal themes, dark mode switch, high contrast switch, and clean file banner work independently', async ({ page }) => {
+  await setup(page)
+  // FilesView should not keep a persistent "最近任务已完成" banner after directory listing completes.
+  await expect(page.locator('.file-task')).toHaveCount(0)
+
+  // Enrollment is now an in-place modal, not a sidebar navigation tab.
+  await expect(page.locator('.sidebar').getByRole('button', { name: '添加机器', exact: true })).toHaveCount(0)
+
+  await page.locator('.sidebar').getByRole('button', { name: '系统设置', exact: true }).click()
+  await expect(page.locator('section[aria-label="Agent 动态运行时参数"]')).toHaveCount(0)
+  await expect(page.locator('.theme-gallery .theme-card')).toHaveCount(4)
+
+  // Switch visual theme independently of dark/light mode.
+  await page.locator('.theme-gallery').getByRole('radio', { name: /极简瑞士/ }).click()
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'minimal')
+  await expect(page.locator('html')).toHaveAttribute('data-mode', 'dark')
+
+  // Toggle Dark Mode switch independently -> keeps minimal theme in light mode.
+  await page.getByRole('switch', { name: '切换深色模式' }).click()
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'minimal')
+  await expect(page.locator('html')).toHaveAttribute('data-mode', 'light')
+
+  // Toggle High Contrast switch independently.
+  await page.getByRole('switch', { name: '切换高对比度模式' }).click()
+  await expect(page.locator('html')).toHaveAttribute('data-high-contrast', 'true')
 })
