@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { InfoIcon, KeyIcon, LockIcon, RefreshCwIcon } from '../icons/Icons'
+import { InfoIcon, KeyIcon, LockIcon, PlusIcon, RefreshCwIcon } from '../icons/Icons'
 import { CopyButton } from '../components/CopyButton'
 import { StatusBadge } from '../components/StatusBadge'
 import { EmptyState } from '../components/EmptyState'
@@ -7,15 +7,19 @@ import { useToast } from '../components/ToastProvider'
 import { MachinePermissionPicker, TOOL_OPTIONS } from '../components/MachinePermissionPicker'
 import {
   AdminApiError,
-  configureGeminiOAuth,
-  disableGeminiOAuth,
-  getGeminiOAuthConfig,
+  createOAuthClient,
+  deleteOAuthClient,
   issueMcpToken,
   listMcpTokens,
+  listOAuthClients,
   revokeMcpToken,
-  type GeminiOAuthConfig,
+  rotateOAuthClientSecret,
+  updateOAuthClient,
+  updateOAuthSettings,
   type Machine,
   type McpToken,
+  type OAuthClient,
+  type OAuthClientInventory,
 } from '../api'
 import { formatDate } from '../lib/format'
 
@@ -25,11 +29,7 @@ interface AccessControlViewProps {
 }
 
 const TOOL_LABELS = Object.fromEntries(TOOL_OPTIONS.map((tool) => [tool.id, tool.label])) as Record<string, string>
-const GOOGLE_OAUTH_HOSTS = new Set([
-  'oauth-redirect.googleusercontent.com',
-  'oauth-redirect-sandbox.googleusercontent.com',
-  'oauth-redirect-test.googleusercontent.com',
-])
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]'])
 
 function defaultCenterOrigin(): string {
   const configured = import.meta.env.VITE_RCM_CENTER_URL?.trim()
@@ -37,33 +37,31 @@ function defaultCenterOrigin(): string {
   return window.location.origin.replace(/-console(?=\.)/, '-center').replace(/\/+$/, '')
 }
 
-function validateGoogleRedirectUri(raw: string): string | null {
+function validateGenericRedirectUri(raw: string): string | null {
   if (raw.length > 2048) return '地址过长（上限 2048 字符）'
-  if (raw.includes('*')) return '不能包含通配符 *，请填写完整应用 ID 回调地址'
+  if (raw.includes('*')) return '不能包含通配符 *，请填写精确回调地址'
   let parsed: URL
   try {
     parsed = new URL(raw)
   } catch {
-    return '不是合法的 HTTPS URL'
+    return '不是合法的 URL'
   }
-  if (parsed.protocol !== 'https:') return '必须使用 https:// 协议'
-  if (parsed.username || parsed.password || parsed.port || parsed.search || parsed.hash) {
-    return '不能包含端口、查询参数或 # 片段'
+  if (parsed.username || parsed.password || parsed.search || parsed.hash) {
+    return '不能包含账号信息、查询参数或 # 片段'
   }
   const host = parsed.hostname.toLowerCase()
-  if (host === 'vertexaisearch.cloud.google.com') {
-    return parsed.pathname === '/oauth-redirect' ? null : 'Gemini Enterprise 回调路径必须为 /oauth-redirect'
+  if (parsed.protocol === 'https:') {
+    return host ? null : '缺少有效域名'
   }
-  if (!GOOGLE_OAUTH_HOSTS.has(host)) {
-    return '仅允许 Google 官方 oauth-redirect*.googleusercontent.com 或 vertexaisearch.cloud.google.com 域名'
+  if (parsed.protocol === 'http:') {
+    return LOOPBACK_HOSTS.has(host)
+      ? null
+      : '非 https:// 回调仅允许本机环回地址（http://127.0.0.1 或 http://localhost）'
   }
-  if (!(parsed.pathname.startsWith('/r/') || parsed.pathname.startsWith('/a/')) || parsed.pathname.length <= 3) {
-    return '回调路径必须为 /r/<应用ID> 或 /a/<应用ID>'
-  }
-  return null
+  return '仅支持 https:// 或本机环回 http://127.0.0.1 / http://localhost'
 }
 
-function parseGoogleRedirects(raw: string): { valid: string[]; invalid: Array<{ value: string; reason: string }> } {
+function parseRedirectUris(raw: string): { valid: string[]; invalid: Array<{ value: string; reason: string }> } {
   const items = raw.split(/[\s,]+/).map((item) => item.trim()).filter(Boolean)
   const seen = new Set<string>()
   const valid: string[] = []
@@ -71,21 +69,26 @@ function parseGoogleRedirects(raw: string): { valid: string[]; invalid: Array<{ 
   for (const item of items) {
     if (seen.has(item)) continue
     seen.add(item)
-    const reason = validateGoogleRedirectUri(item)
+    const reason = validateGenericRedirectUri(item)
     if (reason) invalid.push({ value: item, reason })
     else valid.push(item)
   }
   return { valid, invalid }
 }
 
+function sourceBadgeMeta(source: OAuthClient['registrationSource']): { label: string; tone: 'cyan' | 'purple' | 'muted' } {
+  if (source === 'dcr') return { label: 'DCR 自动', tone: 'purple' }
+  if (source === 'env') return { label: '环境变量', tone: 'muted' }
+  return { label: 'Console', tone: 'cyan' }
+}
+
 export function AccessControlView({ token, machines }: AccessControlViewProps) {
   const notify = useToast()
-  const [displayName, setDisplayName] = useState('ChatGPT')
+  const [displayName, setDisplayName] = useState('AI 客户端')
   const [expires, setExpires] = useState('2592000')
   const [tokens, setTokens] = useState<McpToken[]>([])
   const [rightTab, setRightTab] = useState<'tokens' | 'guide'>('tokens')
   const [authGuideMode, setAuthGuideMode] = useState<'oauth' | 'bearer'>('oauth')
-  const [oauthClient, setOauthClient] = useState<'chatgpt' | 'gemini'>('chatgpt')
   const [centerBase, setCenterBase] = useState(defaultCenterOrigin)
   const [centerBaseEdited, setCenterBaseEdited] = useState(false)
   const [tokenFilter, setTokenFilter] = useState<'all' | 'active' | 'revoked'>('all')
@@ -93,32 +96,43 @@ export function AccessControlView({ token, machines }: AccessControlViewProps) {
   const [issued, setIssued] = useState('')
   const [issuedName, setIssuedName] = useState('')
   const [busy, setBusy] = useState(false)
-  const [geminiConfig, setGeminiConfig] = useState<GeminiOAuthConfig | null>(null)
-  const [geminiApiSupported, setGeminiApiSupported] = useState(true)
-  const [geminiBusy, setGeminiBusy] = useState(false)
-  const [geminiRedirectInput, setGeminiRedirectInput] = useState('')
-  const [revealedGeminiSecret, setRevealedGeminiSecret] = useState('')
 
-  const refreshGemini = useCallback(async (syncInput = true, announceError = false) => {
+  // Vendor-agnostic OAuth clients inventory & editor state
+  const [oauthInventory, setOauthInventory] = useState<OAuthClientInventory | null>(null)
+  const [oauthApiSupported, setOauthApiSupported] = useState(true)
+  const [oauthBusy, setOauthBusy] = useState(false)
+  const [editorMode, setEditorMode] = useState<'closed' | 'create' | 'edit'>('closed')
+  const [editingClientId, setEditingClientId] = useState('')
+  const [clientNameInput, setClientNameInput] = useState('')
+  const [clientTypeInput, setClientTypeInput] = useState<'confidential' | 'public'>('confidential')
+  const [clientRedirectsInput, setClientRedirectsInput] = useState('')
+  const [clientRefreshPolicy, setClientRefreshPolicy] = useState<'reuse' | 'rotate'>('reuse')
+  const [redirectPlaceholder, setRedirectPlaceholder] = useState(
+    'https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-...',
+  )
+  const [revealedSecret, setRevealedSecret] = useState<{
+    clientId: string
+    displayName: string
+    secret: string
+    reason: 'created' | 'rotated'
+  } | null>(null)
+
+  const refreshOAuthClients = useCallback(async (announceError = false) => {
     if (!token.trim()) return
     try {
-      const status = await getGeminiOAuthConfig(token)
-      setGeminiApiSupported(true)
-      setGeminiConfig(status)
-      if (syncInput) {
-        const list = status.consoleConfigured ? status.redirectUris : status.envRedirectUris
-        setGeminiRedirectInput(list.join('\n'))
-      }
-      if (status.issuer && !centerBaseEdited) {
-        setCenterBase(status.issuer.replace(/\/+$/, ''))
+      const inventory = await listOAuthClients(token)
+      setOauthApiSupported(true)
+      setOauthInventory(inventory)
+      if (inventory.issuer && !centerBaseEdited) {
+        setCenterBase(inventory.issuer.replace(/\/+$/, ''))
       }
     } catch (error) {
       if (error instanceof AdminApiError && (error.status === 404 || error.status === 405 || error.status === 501)) {
-        setGeminiApiSupported(false)
+        setOauthApiSupported(false)
         return
       }
       if (announceError) {
-        notify(error instanceof Error ? error.message : '读取 Gemini OAuth 配置失败', 'error')
+        notify(error instanceof Error ? error.message : '读取 OAuth 客户端列表失败', 'error')
       }
     }
   }, [token, centerBaseEdited, notify])
@@ -135,8 +149,8 @@ export function AccessControlView({ token, machines }: AccessControlViewProps) {
 
   useEffect(() => {
     void refresh()
-    void refreshGemini(true, false)
-  }, [refresh, refreshGemini])
+    void refreshOAuthClients(false)
+  }, [refresh, refreshOAuthClients])
 
   const selected = useMemo(
     () => Object.fromEntries(Object.entries(permissions).filter(([, tools]) => tools.length > 0)),
@@ -150,12 +164,13 @@ export function AccessControlView({ token, machines }: AccessControlViewProps) {
     return true
   }), [tokens, tokenFilter])
 
-  const normalizedCenter = (centerBase.trim() || geminiConfig?.issuer || defaultCenterOrigin()).replace(/\/+$/, '')
+  const normalizedCenter = (centerBase.trim() || oauthInventory?.issuer || defaultCenterOrigin()).replace(/\/+$/, '')
   const mcpUrl = `${normalizedCenter}/mcp`
   const authorizeUrl = `${normalizedCenter}/oauth/authorize`
   const tokenUrl = `${normalizedCenter}/oauth/token`
-  const oauthScopesText = (geminiConfig?.scopes?.length ? geminiConfig.scopes : ['mcp:read', 'mcp:execute', 'offline_access']).join(' ')
-  const parsedGeminiRedirects = useMemo(() => parseGoogleRedirects(geminiRedirectInput), [geminiRedirectInput])
+  const registerUrl = `${normalizedCenter}/oauth/register`
+  const oauthScopesText = (oauthInventory?.scopes?.length ? oauthInventory.scopes : ['mcp:read', 'mcp:execute', 'offline_access']).join(' ')
+  const parsedRedirects = useMemo(() => parseRedirectUris(clientRedirectsInput), [clientRedirectsInput])
   const tokenPlaceholder = issued || '<粘贴刚复制的 RCM 连接凭证>'
 
   const bearerHeader = `Authorization: Bearer ${tokenPlaceholder}`
@@ -197,12 +212,10 @@ bearer_token_env_var = "RCM_MCP_TOKEN"`
       setIssued(result.token)
       setIssuedName(trimmedName)
       const lower = trimmedName.toLowerCase()
-      if (lower.includes('codex') || lower.includes('claude') || lower.includes('cursor') || lower.includes('cli') || lower.includes('bearer')) {
+      if (lower.includes('codex') || lower.includes('cli') || lower.includes('bearer') || lower.includes('script')) {
         setAuthGuideMode('bearer')
       } else {
         setAuthGuideMode('oauth')
-        if (lower.includes('gemini')) setOauthClient('gemini')
-        else setOauthClient('chatgpt')
       }
       setRightTab('guide')
       notify(`凭证已创建：授权 ${Object.keys(selected).length} 台机器、${selectedCount} 项工具权限。明文仅显示一次，右侧已切换至接入指引。`, 'success')
@@ -229,68 +242,180 @@ bearer_token_env_var = "RCM_MCP_TOKEN"`
     }
   }
 
-  const saveGeminiOAuth = async (rotateSecret: boolean) => {
+  const openCreateClient = (preset: 'gemini' | 'web' | 'local' = 'gemini') => {
+    const existingCount = oauthInventory?.clients.length ?? 0
+    setEditorMode('create')
+    setEditingClientId('')
+    if (preset === 'gemini') {
+      setClientNameInput(existingCount > 0 ? `Gemini 账号 ${existingCount + 1}` : 'Gemini 账号 1')
+      setClientTypeInput('confidential')
+      setClientRefreshPolicy('reuse')
+      setRedirectPlaceholder('https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-...')
+    } else if (preset === 'local') {
+      setClientNameInput('本机桌面 / CLI 客户端')
+      setClientTypeInput('public')
+      setClientRefreshPolicy('rotate')
+      setRedirectPlaceholder('http://127.0.0.1:8765/oauth/callback')
+    } else {
+      setClientNameInput('自定义 OAuth 客户端')
+      setClientTypeInput('confidential')
+      setClientRefreshPolicy('reuse')
+      setRedirectPlaceholder('https://client.example.com/oauth/callback')
+    }
+    setClientRedirectsInput('')
+  }
+
+  const openEditClient = (client: OAuthClient) => {
+    setEditorMode('edit')
+    setEditingClientId(client.clientId)
+    setClientNameInput(client.displayName)
+    setClientTypeInput(client.clientType)
+    setClientRedirectsInput(client.redirectUris.join('\n'))
+    setClientRefreshPolicy(client.refreshTokenPolicy)
+    setRedirectPlaceholder('https://example.com/oauth/callback')
+  }
+
+  const closeEditor = () => {
+    setEditorMode('closed')
+    setEditingClientId('')
+    setClientNameInput('')
+    setClientRedirectsInput('')
+  }
+
+  const submitClientForm = async (event: React.FormEvent) => {
+    event.preventDefault()
     if (!token.trim()) return
-    if (parsedGeminiRedirects.invalid.length > 0) {
-      notify(`回调地址格式无效：${parsedGeminiRedirects.invalid[0].reason}`, 'warning')
+    const trimmedName = clientNameInput.trim()
+    if (!trimmedName) {
+      notify('请填写客户端名称（便于区分多个账号或平台）。', 'warning')
       return
     }
-    const targetUris = parsedGeminiRedirects.valid.length > 0
-      ? parsedGeminiRedirects.valid
-      : (rotateSecret && geminiConfig?.consoleConfigured ? geminiConfig.redirectUris : [])
-    if (targetUris.length === 0) {
-      notify('请先粘贴至少一条完整的 Google OAuth 回调地址。', 'warning')
+    if (parsedRedirects.invalid.length > 0) {
+      notify(`回调地址格式无效：${parsedRedirects.invalid[0].reason}`, 'warning')
       return
     }
-    if (rotateSecret && !window.confirm('轮换后 Client ID 保持不变，将生成新的 Client Secret，旧 Secret 将立即失效。确认轮换吗？')) {
+    if (parsedRedirects.valid.length === 0) {
+      notify('请填写至少一条精确 HTTPS 或本机环回回调地址。', 'warning')
       return
     }
-    setGeminiBusy(true)
+
+    setOauthBusy(true)
     try {
-      const result = await configureGeminiOAuth(token, {
-        redirect_uris: targetUris,
-        rotate_secret: rotateSecret,
-      })
-      setGeminiConfig(result)
-      setGeminiRedirectInput(result.redirectUris.join('\n'))
-      if (result.clientSecret) {
-        setRevealedGeminiSecret(result.clientSecret)
+      if (editorMode === 'create') {
+        const created = await createOAuthClient(token, {
+          display_name: trimmedName,
+          client_type: clientTypeInput,
+          redirect_uris: parsedRedirects.valid,
+          refresh_token_policy: clientRefreshPolicy,
+        })
+        if (created.clientSecret) {
+          setRevealedSecret({
+            clientId: created.clientId,
+            displayName: created.displayName,
+            secret: created.clientSecret,
+            reason: 'created',
+          })
+          notify(`客户端「${created.displayName}」已创建！请立即复制 Client ID 与 Secret。`, 'success')
+        } else {
+          notify(`公开 PKCE 客户端「${created.displayName}」已创建，可立即连接。`, 'success')
+        }
+      } else if (editorMode === 'edit' && editingClientId) {
+        await updateOAuthClient(token, editingClientId, {
+          display_name: trimmedName,
+          redirect_uris: parsedRedirects.valid,
+          refresh_token_policy: clientRefreshPolicy,
+        })
+        notify(`客户端「${trimmedName}」配置已更新，已有 Client ID / Secret 保持不变。`, 'success')
       }
-      if (result.issuer && !centerBaseEdited) {
-        setCenterBase(result.issuer.replace(/\/+$/, ''))
-      }
-      if (result.created) {
-        notify('Gemini OAuth 客户端已生成并永久固定！请立即复制 Client ID 与 Secret 填入 Gemini。', 'success')
-      } else if (result.secretRotated) {
-        notify('Gemini Client Secret 已轮换（Client ID 保持不变），请将新 Secret 更新到 Gemini。', 'success')
-      } else {
-        notify('回调地址已更新，原有 Client ID 与 Client Secret 保持不变。', 'success')
-      }
+      closeEditor()
+      await refreshOAuthClients(false)
     } catch (error) {
-      notify(error instanceof Error ? error.message : '保存 Gemini OAuth 配置失败', 'error')
+      notify(error instanceof Error ? error.message : '保存 OAuth 客户端失败', 'error')
     } finally {
-      setGeminiBusy(false)
+      setOauthBusy(false)
     }
   }
 
-  const removeGeminiOAuth = async () => {
-    if (!token.trim()) return
-    if (!window.confirm('停用后将删除 Console 托管的 Gemini OAuth 客户端，并立即吊销已签发的 Gemini OAuth 令牌。确认停用吗？')) {
+  const handleRotateSecret = async (client: OAuthClient) => {
+    if (!window.confirm(`确认轮换「${client.displayName}」的 Client Secret？Client ID 保持不变，旧 Secret 将立即失效，其他客户端不受影响。`)) {
       return
     }
-    setGeminiBusy(true)
+    setOauthBusy(true)
     try {
-      const result = await disableGeminiOAuth(token)
-      setGeminiConfig(result)
-      setRevealedGeminiSecret('')
-      setGeminiRedirectInput(result.envConfigured ? result.envRedirectUris.join('\n') : '')
-      notify('已停用 Console 托管的 Gemini OAuth 客户端，并吊销关联令牌。', 'success')
+      const rotated = await rotateOAuthClientSecret(token, client.clientId)
+      if (rotated.clientSecret) {
+        setRevealedSecret({
+          clientId: rotated.clientId,
+          displayName: rotated.displayName,
+          secret: rotated.clientSecret,
+          reason: 'rotated',
+        })
+      }
+      await refreshOAuthClients(false)
+      notify(`「${client.displayName}」Client Secret 已轮换，请将新 Secret 更新到该客户端。`, 'success')
     } catch (error) {
-      notify(error instanceof Error ? error.message : '停用 Gemini OAuth 客户端失败', 'error')
+      notify(error instanceof Error ? error.message : '轮换 Client Secret 失败', 'error')
     } finally {
-      setGeminiBusy(false)
+      setOauthBusy(false)
     }
   }
+
+  const handleToggleEnabled = async (client: OAuthClient) => {
+    const nextEnabled = !client.enabled
+    if (!nextEnabled && !window.confirm(`停用「${client.displayName}」将立即吊销该客户端已签发的 OAuth 令牌（不影响其他客户端）。确定停用吗？`)) {
+      return
+    }
+    setOauthBusy(true)
+    try {
+      await updateOAuthClient(token, client.clientId, { enabled: nextEnabled })
+      await refreshOAuthClients(false)
+      notify(nextEnabled ? `已重新启用「${client.displayName}」。` : `已停用「${client.displayName}」并吊销其令牌。`, 'success')
+    } catch (error) {
+      notify(error instanceof Error ? error.message : '更新客户端状态失败', 'error')
+    } finally {
+      setOauthBusy(false)
+    }
+  }
+
+  const handleDeleteClient = async (client: OAuthClient) => {
+    if (!window.confirm(`删除「${client.displayName}」(${client.clientId}) 将永久移除该注册记录并吊销其 OAuth 令牌，不会影响其他客户端。确定删除吗？`)) {
+      return
+    }
+    setOauthBusy(true)
+    try {
+      await deleteOAuthClient(token, client.clientId)
+      if (revealedSecret?.clientId === client.clientId) setRevealedSecret(null)
+      if (editingClientId === client.clientId) closeEditor()
+      await refreshOAuthClients(false)
+      notify(`已删除 OAuth 客户端「${client.displayName}」。`, 'success')
+    } catch (error) {
+      notify(error instanceof Error ? error.message : '删除 OAuth 客户端失败', 'error')
+    } finally {
+      setOauthBusy(false)
+    }
+  }
+
+  const handleToggleDcr = async () => {
+    if (!oauthInventory) return
+    const nextDcr = !oauthInventory.dcrEnabled
+    setOauthBusy(true)
+    try {
+      const updated = await updateOAuthSettings(token, { dcr_enabled: nextDcr })
+      setOauthInventory(updated)
+      notify(
+        nextDcr
+          ? '已开启 RFC 7591 动态客户端注册（DCR），标准 MCP 客户端填入 /mcp 即可自动注册。'
+          : '已关闭 RFC 7591 动态客户端注册（DCR），仅允许已注册客户端与 CIMD 接入。',
+        'success',
+      )
+    } catch (error) {
+      notify(error instanceof Error ? error.message : '更新 DCR 设置失败', 'error')
+    } finally {
+      setOauthBusy(false)
+    }
+  }
+
+  const clients = oauthInventory?.clients ?? []
 
   return (
     <div className="workspace view-enter">
@@ -307,10 +432,10 @@ bearer_token_env_var = "RCM_MCP_TOKEN"`
 
             <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
               {[
-                { label: 'ChatGPT', mode: 'oauth' as const, client: 'chatgpt' as const },
-                { label: 'Gemini', mode: 'oauth' as const, client: 'gemini' as const },
-                { label: 'Codex', mode: 'bearer' as const, client: 'chatgpt' as const },
-                { label: 'Cursor / CLI', mode: 'bearer' as const, client: 'chatgpt' as const },
+                { label: 'AI 客户端', mode: 'oauth' as const },
+                { label: 'Gemini', mode: 'oauth' as const },
+                { label: 'Claude / Cursor', mode: 'oauth' as const },
+                { label: 'CLI / Bearer', mode: 'bearer' as const },
               ].map((preset) => (
                 <button
                   key={preset.label}
@@ -319,7 +444,6 @@ bearer_token_env_var = "RCM_MCP_TOKEN"`
                   onClick={() => {
                     setDisplayName(preset.label)
                     setAuthGuideMode(preset.mode)
-                    if (preset.mode === 'oauth') setOauthClient(preset.client)
                   }}
                 >
                   {preset.label}
@@ -400,7 +524,7 @@ bearer_token_env_var = "RCM_MCP_TOKEN"`
           </form>
 
           <footer className="pane-footer" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
-            <span className="pane-subtitle">同一凭证同时支持 OAuth 换票与直接 Bearer 调用，撤销后全部即时失效</span>
+            <span className="pane-subtitle">同一凭证同时支持 OAuth 换票与 Bearer 直连，撤销后全部即时失效</span>
             <button
               form="issue-credential-form"
               className="btn btn-primary btn-sm"
@@ -412,7 +536,7 @@ bearer_token_env_var = "RCM_MCP_TOKEN"`
           </footer>
         </section>
 
-        {/* Right Pane: Existing Credentials Vault & OAuth/Bearer Connection Guide */}
+        {/* Right Pane: Existing Credentials Vault & Platform-Agnostic OAuth / Bearer Guide */}
         <section className="glass-pane" aria-label="已有凭证与接入指引">
           <header className="pane-header" style={{ flexWrap: 'wrap' }}>
             <div className="segmented-group" role="tablist" aria-label="凭证管理与接入方式">
@@ -435,7 +559,7 @@ bearer_token_env_var = "RCM_MCP_TOKEN"`
                 onClick={() => setRightTab('guide')}
               >
                 <InfoIcon size={12} />
-                <span>接入指引</span>
+                <span>接入与 OAuth 客户端</span>
               </button>
             </div>
 
@@ -483,7 +607,7 @@ bearer_token_env_var = "RCM_MCP_TOKEN"`
               </div>
             ) : (
               <StatusBadge
-                label={issued ? '已自动带入新凭证' : '按客户端类型选择'}
+                label={issued ? '已自动带入新凭证' : `${clients.length} 个 OAuth 客户端`}
                 tone={issued ? 'good' : 'info'}
               />
             )}
@@ -494,8 +618,8 @@ bearer_token_env_var = "RCM_MCP_TOKEN"`
               {filteredTokens.length === 0 ? (
                 <EmptyState
                   title={tokens.length === 0 ? '还没有连接凭证' : '当前筛选下无凭证'}
-                  description="在左侧选择机器和工具签发凭证后，可切换到「接入指引」查看 OAuth 与 Bearer Token 接入方法"
-                  action={{ label: '先看接入指引', onClick: () => setRightTab('guide') }}
+                  description="在左侧选择机器和工具签发凭证后，可切换到「接入与 OAuth 客户端」管理多账号 OAuth 客户端或复制 Bearer 配置"
+                  action={{ label: '打开接入与 OAuth 管理', onClick: () => setRightTab('guide') }}
                 />
               ) : (
                 filteredTokens.map((item) => {
@@ -540,12 +664,12 @@ bearer_token_env_var = "RCM_MCP_TOKEN"`
               )}
             </div>
           ) : (
-            <div className="pane-scroll pane-body" style={{ display: 'flex', flexDirection: 'column', gap: 11 }}>
+            <div className="pane-scroll pane-body" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
               {/* Center Origin & Copyable MCP Endpoint */}
-              <div className="glass-subcard" style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
+              <div className="glass-subcard" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                 <div className="guide-snippet-head">
                   <label className="form-label" htmlFor="guide-center-origin" style={{ margin: 0 }}>
-                    Center 地址（自动推导，可按实际域名修改）
+                    MCP Server 端点（所有平台通用）
                   </label>
                   <CopyButton text={mcpUrl} label="复制 /mcp" size="sm" />
                 </div>
@@ -560,10 +684,10 @@ bearer_token_env_var = "RCM_MCP_TOKEN"`
                   }}
                   placeholder="https://remote-control-mcp-center.example.com"
                 />
-                <div className="pane-subtitle font-mono">MCP 端点：{mcpUrl}</div>
+                <div className="pane-subtitle font-mono">Endpoint: {mcpUrl}</div>
               </div>
 
-              {/* Protocol Mode Selector: OAuth vs Bearer Token */}
+              {/* Protocol Mode Selector: Platform-Agnostic OAuth 2.1 vs Bearer Token */}
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
                 <div className="segmented-group" role="tablist" aria-label="客户端认证方式">
                   <button
@@ -573,7 +697,7 @@ bearer_token_env_var = "RCM_MCP_TOKEN"`
                     className={`segmented-btn ${authGuideMode === 'oauth' ? 'active' : ''}`}
                     onClick={() => setAuthGuideMode('oauth')}
                   >
-                    OAuth 接入（ChatGPT / Gemini）
+                    OAuth 2.1 接入与客户端管理
                   </button>
                   <button
                     type="button"
@@ -582,7 +706,7 @@ bearer_token_env_var = "RCM_MCP_TOKEN"`
                     className={`segmented-btn ${authGuideMode === 'bearer' ? 'active' : ''}`}
                     onClick={() => setAuthGuideMode('bearer')}
                   >
-                    Bearer Token（Codex / CLI）
+                    Bearer 直连（CLI / 脚本）
                   </button>
                 </div>
               </div>
@@ -592,265 +716,373 @@ bearer_token_env_var = "RCM_MCP_TOKEN"`
                   <div className="callout warning">
                     <InfoIcon size={15} />
                     <span>
-                      <strong>OAuth 接入差异：</strong>不要把连接凭证填进 MCP URL、请求头或 OAuth Client Secret！连接凭证仅在浏览器跳转打开的 <strong>Center 授权页</strong> 中粘贴，用于换取短期 OAuth 令牌。
+                      <strong>授权区分：</strong>RCM 连接凭证仅在浏览器跳转打开的 <strong>Center 授权页</strong> 粘贴；不要把连接凭证填进 MCP URL 或 OAuth Client Secret。
                     </span>
                   </div>
 
-                  <div style={{ display: 'flex', gap: 6 }}>
-                    <button
-                      type="button"
-                      className={`btn btn-xs ${oauthClient === 'chatgpt' ? 'btn-primary' : 'btn-secondary'}`}
-                      onClick={() => setOauthClient('chatgpt')}
-                    >
-                      ChatGPT 网页端 (CIMD)
-                    </button>
-                    <button
-                      type="button"
-                      className={`btn btn-xs ${oauthClient === 'gemini' ? 'btn-primary' : 'btn-secondary'}`}
-                      onClick={() => setOauthClient('gemini')}
-                    >
-                      Gemini 网页端 (免终端配置)
-                    </button>
+                  {oauthInventory && !oauthInventory.oauthEnabled && (
+                    <div className="callout warning">
+                      <InfoIcon size={15} />
+                      <span>
+                        Center 当前未开启 OAuth（<code className="font-mono">RCM_CENTER_OAUTH_ENABLED=true</code>）。你仍可先管理客户端配置，开启 OAuth 后自动生效。
+                      </span>
+                    </div>
+                  )}
+
+                  {/* Card 1: Automatic Standards (RFC 7591 DCR + CIMD) */}
+                  <div className="glass-subcard oauth-panel-card" aria-label="自动注册与标准协议">
+                    <div className="oauth-toggle-row">
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                          <strong style={{ fontSize: 12.5, color: 'var(--text-primary)' }}>
+                            动态客户端注册（RFC 7591 DCR）
+                          </strong>
+                          <StatusBadge
+                            label={
+                              !oauthApiSupported
+                                ? '等待 Center 升级'
+                                : oauthInventory?.dcrEnabled !== false
+                                  ? '已开启'
+                                  : '已关闭'
+                            }
+                            tone={!oauthApiSupported ? 'muted' : oauthInventory?.dcrEnabled !== false ? 'good' : 'warning'}
+                          />
+                        </div>
+                        <div className="pane-subtitle" style={{ marginTop: 2, whiteSpace: 'normal', lineHeight: 1.45 }}>
+                          开启后 Claude / Cursor / VS Code / MCP Inspector 等标准客户端只需填写 <code className="font-mono">/mcp</code> 即可自动注册；ChatGPT (CIMD) 始终自动兼容。
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={oauthInventory?.dcrEnabled ?? true}
+                        aria-label="切换动态客户端注册开关"
+                        className={`oauth-switch ${oauthInventory?.dcrEnabled !== false ? 'on' : ''}`}
+                        onClick={() => void handleToggleDcr()}
+                        disabled={oauthBusy || !oauthApiSupported || !oauthInventory}
+                      >
+                        <span className="oauth-switch-thumb" />
+                      </button>
+                    </div>
+
+                    <details className="oauth-endpoints-details">
+                      <summary>展开标准 OAuth 端点与 Scope（手动填写时使用）</summary>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 5, marginTop: 7 }}>
+                        {[
+                          { label: 'Authorize', value: authorizeUrl },
+                          { label: 'Token', value: tokenUrl },
+                          { label: 'Register (DCR)', value: registerUrl },
+                          { label: 'Scopes', value: oauthScopesText },
+                        ].map((row) => (
+                          <div key={row.label} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                            <span className="font-mono" style={{ fontSize: 11, overflowWrap: 'anywhere', color: 'var(--text-secondary)' }}>
+                              <strong style={{ color: 'var(--text-primary)' }}>{row.label}:</strong> {row.value}
+                            </span>
+                            <CopyButton text={row.value} label="复制" size="sm" />
+                          </div>
+                        ))}
+                      </div>
+                    </details>
                   </div>
 
-                  {oauthClient === 'chatgpt' ? (
-                    <ol className="guide-steps">
-                      <li className="guide-step">
-                        <span className="guide-step-num">1</span>
-                        <div>
-                          在 ChatGPT 自定义 MCP 入口填写 Server URL：<code className="font-mono">{mcpUrl}</code>，认证选择 <strong>OAuth</strong>（客户端注册选 <strong>CIMD</strong>，无需手动填 Client ID/Secret）。
-                        </div>
-                      </li>
-                      <li className="guide-step">
-                        <span className="guide-step-num">2</span>
-                        <div>
-                          点击连接后会跳转到 <strong>Center 授权页</strong>，将刚刚复制的 <strong>RCM 连接凭证</strong> 粘贴到授权表单并确认授权。
-                        </div>
-                      </li>
-                      <li className="guide-step">
-                        <span className="guide-step-num">3</span>
-                        <div>
-                          返回 ChatGPT 完成工具扫描即可使用。工具权限始终受本页所选「机器 × 工具」矩阵约束。
-                        </div>
-                      </li>
-                    </ol>
-                  ) : (
-                    <>
-                      {geminiConfig && !geminiConfig.oauthEnabled && (
-                        <div className="callout warning">
-                          <InfoIcon size={15} />
-                          <span>
-                            Center 当前未启用 OAuth（<code className="font-mono">RCM_CENTER_OAUTH_ENABLED=true</code>）。你仍可先保存 Gemini 客户端配置，开启 OAuth 后即自动生效。
-                          </span>
-                        </div>
-                      )}
-
-                      <div className="glass-subcard gemini-oauth-card" aria-label="Gemini OAuth 客户端配置">
-                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                          <strong style={{ fontSize: 12.5, color: 'var(--text-primary)', whiteSpace: 'nowrap' }}>
-                            1. Gemini OAuth 客户端
-                          </strong>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-                            <StatusBadge
-                              label={
-                                !geminiApiSupported
-                                  ? '等待 Center 升级'
-                                  : geminiConfig?.consoleConfigured
-                                    ? '已固定 · 热生效'
-                                    : geminiConfig?.envConfigured
-                                      ? '环境变量已配置'
-                                      : '待填写回调'
-                              }
-                              tone={
-                                !geminiApiSupported
-                                  ? 'muted'
-                                  : geminiConfig?.consoleConfigured
-                                    ? 'good'
-                                    : geminiConfig?.envConfigured
-                                      ? 'cyan'
-                                      : 'warning'
-                              }
-                            />
-                            {geminiApiSupported && (
-                              <button
-                                type="button"
-                                className="icon-btn"
-                                style={{ width: 24, height: 24 }}
-                                onClick={() => void refreshGemini(true, true)}
-                                disabled={geminiBusy}
-                                aria-label="刷新 Gemini OAuth 状态"
-                                title="刷新 Gemini OAuth 状态"
-                              >
-                                <RefreshCwIcon size={12} />
-                              </button>
-                            )}
-                          </div>
-                        </div>
-
-                        {!geminiApiSupported ? (
-                          <p className="pane-subtitle" style={{ margin: 0 }}>
-                            当前连接的 Center 尚未升级到支持 Console 托管 Gemini OAuth 的版本，请待 Center 发布完成后刷新页面。
-                          </p>
-                        ) : (
+                  {/* Card 2: Multi-Client OAuth Registry (Unlimited accounts / platforms) */}
+                  <div className="glass-subcard oauth-panel-card" aria-label="已注册 OAuth 客户端">
+                    <div className="oauth-client-head">
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                        <strong style={{ fontSize: 12.5, color: 'var(--text-primary)' }}>
+                          已注册 OAuth 客户端
+                        </strong>
+                        <span className="pane-subtitle tabular">
+                          {clients.length} 个
+                        </span>
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                        {oauthApiSupported && (
                           <>
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-                              <label className="form-label" htmlFor="gemini-redirect-uris" style={{ margin: 0 }}>
-                                Google 回调地址（从 Gemini Developer Mode / Connected Console 复制，支持多行或逗号分隔）
-                              </label>
-                              <textarea
-                                id="gemini-redirect-uris"
-                                className="form-textarea font-mono"
-                                rows={2}
-                                value={geminiRedirectInput}
-                                onChange={(event) => setGeminiRedirectInput(event.target.value)}
-                                placeholder="https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-..."
-                                disabled={geminiBusy}
-                              />
-                              {parsedGeminiRedirects.invalid.length > 0 ? (
-                                <span style={{ fontSize: 11, color: 'var(--accent-rose)' }}>
-                                  回调格式有误：{parsedGeminiRedirects.invalid[0].reason}
-                                </span>
-                              ) : parsedGeminiRedirects.valid.length > 0 ? (
-                                <span style={{ fontSize: 11, color: 'var(--accent-emerald)' }}>
-                                  已校验 {parsedGeminiRedirects.valid.length} 条合法 Google HTTPS 回调地址（无需重启 Center）
-                                </span>
-                              ) : (
-                                <span className="pane-subtitle">
-                                  首次保存会自动生成固定的 Client ID 和 Client Secret；后续修改回调地址不会变动已有凭据。
-                                </span>
-                              )}
-                            </div>
-
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                              {!geminiConfig?.consoleConfigured ? (
-                                <button
-                                  type="button"
-                                  className="btn btn-primary btn-xs"
-                                  onClick={() => void saveGeminiOAuth(false)}
-                                  disabled={geminiBusy || parsedGeminiRedirects.valid.length === 0 || parsedGeminiRedirects.invalid.length > 0}
-                                >
-                                  保存并生成 Client ID / Secret
-                                </button>
-                              ) : (
-                                <>
-                                  <button
-                                    type="button"
-                                    className="btn btn-primary btn-xs"
-                                    onClick={() => void saveGeminiOAuth(false)}
-                                    disabled={geminiBusy || parsedGeminiRedirects.valid.length === 0 || parsedGeminiRedirects.invalid.length > 0}
-                                  >
-                                    更新回调地址
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className="btn btn-secondary btn-xs"
-                                    onClick={() => void saveGeminiOAuth(true)}
-                                    disabled={geminiBusy || parsedGeminiRedirects.invalid.length > 0}
-                                  >
-                                    轮换 Secret
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className="btn btn-danger btn-xs"
-                                    onClick={() => void removeGeminiOAuth()}
-                                    disabled={geminiBusy}
-                                  >
-                                    停用
-                                  </button>
-                                </>
-                              )}
-                            </div>
-
-                            {(geminiConfig?.consoleConfigured || geminiConfig?.envConfigured) && (
-                              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                                <div className="gemini-kv-row">
-                                  <div className="gemini-kv-value">
-                                    <span className="kv-label" style={{ margin: 0 }}>
-                                      Client ID · 永久固定
-                                    </span>
-                                    <span className="font-mono" style={{ fontSize: 11.5, color: 'var(--text-primary)', wordBreak: 'break-all' }}>
-                                      {geminiConfig.clientId}
-                                    </span>
-                                  </div>
-                                  <CopyButton text={geminiConfig.clientId} label="复制 ID" size="sm" />
-                                </div>
-
-                                {revealedGeminiSecret ? (
-                                  <div className="gemini-secret-banner">
-                                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                                      <strong style={{ fontSize: 11.5, color: 'var(--accent-emerald)' }}>
-                                        Client Secret · 明文仅本次显示
-                                      </strong>
-                                      <CopyButton text={revealedGeminiSecret} label="复制 Secret" size="sm" />
-                                    </div>
-                                    <div className="font-mono" style={{ fontSize: 11.5, color: 'var(--text-primary)', wordBreak: 'break-all' }}>
-                                      {revealedGeminiSecret}
-                                    </div>
-                                  </div>
-                                ) : geminiConfig.consoleConfigured ? (
-                                  <div className="gemini-kv-row">
-                                    <div className="gemini-kv-value">
-                                      <span className="kv-label" style={{ margin: 0 }}>Client Secret · 已固定保存</span>
-                                      <span className="font-mono" style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
-                                        {geminiConfig.secretHint || 'rcm_gs_****'}（遗忘可点「轮换 Secret」）
-                                      </span>
-                                    </div>
-                                  </div>
-                                ) : (
-                                  <div className="pane-subtitle">
-                                    当前生效的是环境变量配置的只读客户端（{geminiConfig.envClientId}）；在上方保存回调即可启用 Console 托管客户端。
-                                  </div>
-                                )}
-
-                                {geminiConfig.consoleConfigured && geminiConfig.envConfigured && (
-                                  <span className="pane-subtitle">
-                                    说明：服务端同时存在环境变量配置的只读客户端（{geminiConfig.envClientId}），两者可并存互不影响。
-                                  </span>
-                                )}
-                              </div>
-                            )}
+                            <button
+                              type="button"
+                              className="btn btn-primary btn-xs"
+                              onClick={() => openCreateClient('gemini')}
+                              disabled={oauthBusy}
+                            >
+                              <PlusIcon size={12} />
+                              <span>新增客户端</span>
+                            </button>
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              style={{ width: 24, height: 24 }}
+                              onClick={() => void refreshOAuthClients(true)}
+                              disabled={oauthBusy}
+                              aria-label="刷新 OAuth 客户端列表"
+                              title="刷新 OAuth 客户端列表"
+                            >
+                              <RefreshCwIcon size={12} />
+                            </button>
                           </>
                         )}
                       </div>
+                    </div>
 
-                      <ol className="guide-steps">
-                        <li className="guide-step">
-                          <span className="guide-step-num">2</span>
-                          <div>
-                            在 Gemini 网页端（<code className="font-mono">gemini.google.com/devmode</code> 或 Connected Console）选择 <strong>Manual Client Registration（预注册）</strong>，填入上方复制的 <strong>Client ID</strong> 与 <strong>Client Secret</strong>（切勿选择 DCR 动态注册）。
+                    {!oauthApiSupported ? (
+                      <p className="pane-subtitle" style={{ margin: 0 }}>
+                        当前连接的 Center 尚未升级到多客户端 OAuth 注册表版本，请待 Center 发布完成后刷新页面。
+                      </p>
+                    ) : (
+                      <>
+                        {/* One-time revealed secret banner after creation or rotation */}
+                        {revealedSecret && (
+                          <div className="oauth-secret-banner" role="status" aria-label="新生成的客户端密钥">
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                              <strong style={{ fontSize: 12, color: 'var(--accent-emerald)' }}>
+                                「{revealedSecret.displayName}」{revealedSecret.reason === 'created' ? '已创建' : 'Secret 已轮换'} · 明文仅本次显示
+                              </strong>
+                              <button
+                                type="button"
+                                className="btn btn-secondary btn-xs"
+                                onClick={() => setRevealedSecret(null)}
+                              >
+                                我已复制
+                              </button>
+                            </div>
+                            <div className="oauth-client-id-bar">
+                              <span className="font-mono" style={{ fontSize: 11.5, wordBreak: 'break-all' }}>
+                                ID: {revealedSecret.clientId}
+                              </span>
+                              <CopyButton text={revealedSecret.clientId} label="复制 ID" size="sm" />
+                            </div>
+                            <div className="oauth-client-id-bar">
+                              <span className="font-mono" style={{ fontSize: 11.5, wordBreak: 'break-all', color: 'var(--text-primary)' }}>
+                                Secret: {revealedSecret.secret}
+                              </span>
+                              <CopyButton text={revealedSecret.secret} label="复制 Secret" size="sm" />
+                            </div>
                           </div>
-                        </li>
-                        <li className="guide-step">
-                          <span className="guide-step-num">3</span>
-                          <div>
-                            填写下方 MCP / Authorize / Token 端点并保存，发起连接后在弹出的 <strong>Center 授权页</strong> 粘贴左侧签发的 <strong>RCM 连接凭证</strong> 即可完成绑定。
-                          </div>
-                        </li>
-                      </ol>
+                        )}
 
-                      <div className="glass-subcard" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                          <span className="font-mono" style={{ fontSize: 11, overflowWrap: 'anywhere' }}>Authorize: {authorizeUrl}</span>
-                          <CopyButton text={authorizeUrl} label="复制" size="sm" />
-                        </div>
-                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                          <span className="font-mono" style={{ fontSize: 11, overflowWrap: 'anywhere' }}>Token: {tokenUrl}</span>
-                          <CopyButton text={tokenUrl} label="复制" size="sm" />
-                        </div>
-                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                          <span className="font-mono" style={{ fontSize: 11, overflowWrap: 'anywhere' }}>Scopes: {oauthScopesText}</span>
-                          <CopyButton text={oauthScopesText} label="复制" size="sm" />
-                        </div>
-                      </div>
-                    </>
-                  )}
+                        {/* Inline Create / Edit Client Editor */}
+                        {editorMode !== 'closed' && (
+                          <form className="oauth-editor-card" onSubmit={submitClientForm} aria-label="编辑 OAuth 客户端表单">
+                            <div className="oauth-client-head">
+                              <strong style={{ fontSize: 12, color: 'var(--text-primary)' }}>
+                                {editorMode === 'create' ? '新增 OAuth 客户端' : `编辑客户端 (${editingClientId})`}
+                              </strong>
+                              {editorMode === 'create' && (
+                                <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                                  <button type="button" className="btn btn-secondary btn-xs" onClick={() => openCreateClient('gemini')}>
+                                    Gemini 账号
+                                  </button>
+                                  <button type="button" className="btn btn-secondary btn-xs" onClick={() => openCreateClient('web')}>
+                                    通用 Web
+                                  </button>
+                                  <button type="button" className="btn btn-secondary btn-xs" onClick={() => openCreateClient('local')}>
+                                    本机 PKCE
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+
+                            <div className="form-row">
+                              <div className="form-group" style={{ marginBottom: 0 }}>
+                                <label className="form-label" htmlFor="oauth-client-name">客户端名称</label>
+                                <input
+                                  id="oauth-client-name"
+                                  className="form-input"
+                                  value={clientNameInput}
+                                  onChange={(event) => setClientNameInput(event.target.value)}
+                                  placeholder="例如：Gemini 个人号 / 工作账号 / 自建前端"
+                                  disabled={oauthBusy}
+                                  required
+                                />
+                              </div>
+                              <div className="form-group" style={{ marginBottom: 0 }}>
+                                <label className="form-label" htmlFor="oauth-client-type">客户端类型</label>
+                                <select
+                                  id="oauth-client-type"
+                                  className="form-select"
+                                  value={clientTypeInput}
+                                  onChange={(event) => setClientTypeInput(event.target.value === 'public' ? 'public' : 'confidential')}
+                                  disabled={oauthBusy || editorMode === 'edit'}
+                                >
+                                  <option value="confidential">机密客户端（生成 Client Secret）</option>
+                                  <option value="public">公开客户端（Public + PKCE）</option>
+                                </select>
+                              </div>
+                            </div>
+
+                            <div className="form-group" style={{ marginBottom: 0 }}>
+                              <label className="form-label" htmlFor="oauth-client-redirects">
+                                精确回调地址（每行或逗号分隔，支持任意 HTTPS 与 http://127.0.0.1 / localhost）
+                              </label>
+                              <textarea
+                                id="oauth-client-redirects"
+                                className="form-textarea font-mono"
+                                rows={2}
+                                value={clientRedirectsInput}
+                                onChange={(event) => setClientRedirectsInput(event.target.value)}
+                                placeholder={redirectPlaceholder}
+                                disabled={oauthBusy}
+                                required
+                              />
+                              {parsedRedirects.invalid.length > 0 ? (
+                                <span style={{ fontSize: 11, color: 'var(--accent-rose)' }}>
+                                  格式有误：{parsedRedirects.invalid[0].reason}
+                                </span>
+                              ) : parsedRedirects.valid.length > 0 ? (
+                                <span style={{ fontSize: 11, color: 'var(--accent-emerald)' }}>
+                                  已校验 {parsedRedirects.valid.length} 条合法回调地址
+                                </span>
+                              ) : (
+                                <span className="pane-subtitle">
+                                  多 Google 账号可各自创建一条独立客户端（互不干扰），或在单条中填写多条回调。
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="oauth-client-actions">
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                                <label className="form-label" htmlFor="oauth-refresh-policy" style={{ margin: 0 }}>
+                                  Refresh 策略
+                                </label>
+                                <select
+                                  id="oauth-refresh-policy"
+                                  className="form-select"
+                                  style={{ width: 'auto', minHeight: 28, padding: '2px 8px', fontSize: 11.5 }}
+                                  value={clientRefreshPolicy}
+                                  onChange={(event) => setClientRefreshPolicy(event.target.value === 'rotate' ? 'rotate' : 'reuse')}
+                                  disabled={oauthBusy}
+                                >
+                                  <option value="reuse">兼容重复刷新（推荐 Web 平台）</option>
+                                  <option value="rotate">每次刷新轮换令牌</option>
+                                </select>
+                              </div>
+
+                              <div style={{ display: 'flex', gap: 6 }}>
+                                <button type="button" className="btn btn-secondary btn-xs" onClick={closeEditor} disabled={oauthBusy}>
+                                  取消
+                                </button>
+                                <button
+                                  type="submit"
+                                  className="btn btn-primary btn-xs"
+                                  disabled={oauthBusy || !clientNameInput.trim() || parsedRedirects.valid.length === 0 || parsedRedirects.invalid.length > 0}
+                                >
+                                  {editorMode === 'create' ? '保存并生成凭据' : '保存修改'}
+                                </button>
+                              </div>
+                            </div>
+                          </form>
+                        )}
+
+                        {/* Registered Clients List */}
+                        {clients.length === 0 ? (
+                          <div className="pane-subtitle" style={{ padding: '6px 2px' }}>
+                            暂无已注册客户端。需要接入多个 Google / Gemini 账号或任意手动注册 OAuth 平台时，点击右上角「新增客户端」。
+                          </div>
+                        ) : (
+                          <div className="oauth-client-list">
+                            {clients.map((client) => {
+                              const sourceMeta = sourceBadgeMeta(client.registrationSource)
+                              const readOnlyEnv = client.registrationSource === 'env'
+                              return (
+                                <div
+                                  key={client.clientId}
+                                  className={`oauth-client-row ${client.enabled ? '' : 'disabled'}`}
+                                  data-client-id={client.clientId}
+                                >
+                                  <div className="oauth-client-head">
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, flexWrap: 'wrap' }}>
+                                      <strong style={{ fontSize: 12.5, color: 'var(--text-primary)' }}>
+                                        {client.displayName}
+                                      </strong>
+                                      <StatusBadge label={sourceMeta.label} tone={sourceMeta.tone} />
+                                      <StatusBadge
+                                        label={client.clientType === 'public' ? 'PKCE' : '机密'}
+                                        tone={client.clientType === 'public' ? 'info' : 'muted'}
+                                      />
+                                      <StatusBadge
+                                        label={client.enabled ? '启用' : '已停用'}
+                                        tone={client.enabled ? 'good' : 'warning'}
+                                      />
+                                    </div>
+                                    <span className="pane-subtitle tabular">
+                                      {client.redirectUris.length} 条回调
+                                    </span>
+                                  </div>
+
+                                  <div className="oauth-client-id-bar">
+                                    <span className="font-mono" style={{ fontSize: 11, color: 'var(--text-primary)', wordBreak: 'break-all' }}>
+                                      {client.clientId}
+                                      {client.clientType === 'confidential' && client.secretHint ? ` · ${client.secretHint}` : ''}
+                                    </span>
+                                    <CopyButton text={client.clientId} label="复制 ID" size="sm" />
+                                  </div>
+
+                                  <div className="oauth-client-actions">
+                                    <span
+                                      className="pane-subtitle font-mono"
+                                      style={{ maxWidth: '58%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                                      title={client.redirectUris.join('\n')}
+                                    >
+                                      {client.redirectUris[0] ?? '—'}
+                                      {client.redirectUris.length > 1 ? ` (+${client.redirectUris.length - 1})` : ''}
+                                    </span>
+
+                                    {readOnlyEnv ? (
+                                      <span className="pane-subtitle">环境变量只读</span>
+                                    ) : (
+                                      <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                                        <button
+                                          type="button"
+                                          className="btn btn-secondary btn-xs"
+                                          onClick={() => openEditClient(client)}
+                                          disabled={oauthBusy}
+                                        >
+                                          编辑
+                                        </button>
+                                        {client.clientType === 'confidential' && (
+                                          <button
+                                            type="button"
+                                            className="btn btn-secondary btn-xs"
+                                            onClick={() => void handleRotateSecret(client)}
+                                            disabled={oauthBusy}
+                                          >
+                                            轮换 Secret
+                                          </button>
+                                        )}
+                                        <button
+                                          type="button"
+                                          className="btn btn-secondary btn-xs"
+                                          onClick={() => void handleToggleEnabled(client)}
+                                          disabled={oauthBusy}
+                                        >
+                                          {client.enabled ? '停用' : '启用'}
+                                        </button>
+                                        <button
+                                          type="button"
+                                          className="btn btn-danger btn-xs"
+                                          onClick={() => void handleDeleteClient(client)}
+                                          disabled={oauthBusy}
+                                        >
+                                          删除
+                                        </button>
+                                      </div>
+                                    )}
+                                  </div>
+                                </div>
+                              )
+                            })}
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </div>
                 </>
               ) : (
                 <>
                   <div className="callout">
                     <InfoIcon size={15} />
                     <span>
-                      <strong>Bearer Token 直连：</strong>适用于 Codex、Claude、Cursor 及自定义远程 HTTP MCP 客户端，直接在请求头携带 <code className="font-mono">Authorization: Bearer</code>，与 OAuth 共享同一套权限矩阵。
+                      <strong>Bearer Token 直连：</strong>适用于 Codex、CLI 工具、脚本及支持自定义认证头的远程 HTTP MCP 客户端，直接在请求头携带 <code className="font-mono">Authorization: Bearer</code>，与 OAuth 共享同一套机器/工具权限矩阵。
                     </span>
                   </div>
 
@@ -864,7 +1096,7 @@ bearer_token_env_var = "RCM_MCP_TOKEN"`
 
                   <div>
                     <div className="guide-snippet-head">
-                      <span className="kv-label" style={{ margin: 0 }}>2. 通用远程 MCP JSON（Cursor / Claude 等）</span>
+                      <span className="kv-label" style={{ margin: 0 }}>2. 通用远程 MCP JSON（Cursor / Claude / 通用客户端）</span>
                       <CopyButton text={genericJsonConfig} label="复制 JSON" size="sm" />
                     </div>
                     <pre className="code-surface" style={{ padding: '8px 10px' }}>{genericJsonConfig}</pre>

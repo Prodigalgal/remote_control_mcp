@@ -9,16 +9,21 @@ const entries = Array.from({ length: 55 }, (_, i) => ({ name: `中文${String(i)
 async function setup(page) {
   const machines = baseMachines.map(m => ({ ...m, tags: [...m.tags] }))
   const calls = [], credentials = [], metadataUpdates = [], tasks = new Map(), requests = new Map(); let sequence = 0, loseResponse = false
-  let geminiState = {
-    oauth_enabled: true, configured: false, source: 'none', console_configured: false, env_configured: false,
-    client_id: '', secret_hint: '', redirect_uris: [], env_client_id: '', env_redirect_uris: [],
+  let oauthDcrEnabled = true
+  let oauthClientSeq = 0
+  let oauthSecretSeq = 0
+  const oauthClients = []
+  const oauthInventory = () => ({
+    oauth_enabled: true,
+    dcr_enabled: oauthDcrEnabled,
     issuer: 'https://remote-control-mcp-center.example.com',
     mcp_url: 'https://remote-control-mcp-center.example.com/mcp',
     authorize_url: 'https://remote-control-mcp-center.example.com/oauth/authorize',
     token_url: 'https://remote-control-mcp-center.example.com/oauth/token',
+    registration_url: 'https://remote-control-mcp-center.example.com/oauth/register',
     scopes: ['mcp:read', 'mcp:execute', 'offline_access'],
-  }
-  let geminiSecretSeq = 0
+    clients: oauthClients,
+  })
   const complete = (id, result) => ({ task: { id, machine_id: 'machine-0', kind: 'files', status: 'completed', change_sequence: 2, attempt: 1, output_bytes: 0 }, result })
   await page.route('**/api/v1/**', async route => {
     const request = route.request(), url = new URL(request.url()), path = url.pathname
@@ -36,32 +41,68 @@ async function setup(page) {
       return json(target)
     }
     if (path === '/api/v1/admin/releases') return json({ items: [], available: true })
-    if (path === '/api/v1/admin/oauth/gemini') {
-      if (request.method() === 'GET') return json(geminiState)
+    if (path === '/api/v1/admin/oauth/clients') {
+      if (request.method() === 'GET') return json(oauthInventory())
       if (request.method() === 'POST') {
         const body = request.postDataJSON()
-        const redirects = body.redirect_uris?.length ? body.redirect_uris : geminiState.redirect_uris
-        const created = !geminiState.console_configured
-        const rotated = Boolean(body.rotate_secret)
-        const clientId = created ? 'rcm-gemini-fixed123456' : geminiState.client_id
+        oauthClientSeq += 1
+        const clientId = `rcm-oauth-client-${oauthClientSeq}`
+        const isPublic = body.client_type === 'public'
         let secret = undefined
-        if (created || rotated) {
-          geminiSecretSeq += 1
-          secret = `rcm_gs_test_secret_${geminiSecretSeq}`
+        let hint = ''
+        if (!isPublic) {
+          oauthSecretSeq += 1
+          secret = `rcm_os_test_secret_${oauthSecretSeq}`
+          hint = `rcm_os_****000${oauthSecretSeq}`
         }
-        geminiState = {
-          ...geminiState,
-          configured: true, source: 'console', console_configured: true,
+        const created = {
           client_id: clientId,
-          secret_hint: `rcm_gs_****000${geminiSecretSeq}`,
-          redirect_uris: redirects,
+          display_name: body.display_name,
+          client_type: isPublic ? 'public' : 'confidential',
+          registration_source: 'console',
+          secret_hint: hint,
+          redirect_uris: body.redirect_uris ?? [],
+          extra_form_origins: body.extra_form_origins ?? [],
+          refresh_token_policy: body.refresh_token_policy ?? 'reuse',
+          enabled: true,
+          created_at: '2026-10-06T05:00:00Z',
+          updated_at: '2026-10-06T05:00:00Z',
         }
-        return json(secret ? { ...geminiState, client_secret: secret, created, secret_rotated: created || rotated } : geminiState, created ? 201 : 200)
+        oauthClients.push(created)
+        return json(secret ? { ...created, client_secret: secret } : created, 201)
+      }
+    }
+    const rotateMatch = path.match(/^\/api\/v1\/admin\/oauth\/clients\/([^/]+)\/rotate-secret$/)
+    if (rotateMatch && request.method() === 'POST') {
+      const target = oauthClients.find(item => item.client_id === decodeURIComponent(rotateMatch[1]))
+      if (!target) return json({ error: 'OAuth client not found' }, 404)
+      oauthSecretSeq += 1
+      const secret = `rcm_os_test_secret_${oauthSecretSeq}`
+      target.secret_hint = `rcm_os_****000${oauthSecretSeq}`
+      return json({ ...target, client_secret: secret })
+    }
+    const clientMatch = path.match(/^\/api\/v1\/admin\/oauth\/clients\/([^/]+)$/)
+    if (clientMatch) {
+      const targetId = decodeURIComponent(clientMatch[1])
+      const idx = oauthClients.findIndex(item => item.client_id === targetId)
+      if (idx < 0) return json({ error: 'OAuth client not found' }, 404)
+      if (request.method() === 'PUT') {
+        const body = request.postDataJSON()
+        if (body.display_name) oauthClients[idx].display_name = body.display_name
+        if (Array.isArray(body.redirect_uris)) oauthClients[idx].redirect_uris = body.redirect_uris
+        if (body.refresh_token_policy) oauthClients[idx].refresh_token_policy = body.refresh_token_policy
+        if (body.enabled !== undefined) oauthClients[idx].enabled = Boolean(body.enabled)
+        return json(oauthClients[idx])
       }
       if (request.method() === 'DELETE') {
-        geminiState = { ...geminiState, configured: false, source: 'none', console_configured: false, client_id: '', secret_hint: '', redirect_uris: [] }
-        return json({ ...geminiState, disabled: true })
+        oauthClients.splice(idx, 1)
+        return json({ client_id: targetId, deleted: true })
       }
+    }
+    if (path === '/api/v1/admin/oauth/settings' && request.method() === 'PUT') {
+      const body = request.postDataJSON()
+      oauthDcrEnabled = Boolean(body.dcr_enabled)
+      return json(oauthInventory())
     }
     if (path === '/api/v1/admin/mcp-tokens' && request.method() === 'POST') {
       const body = request.postDataJSON(); credentials.push(body)
@@ -154,29 +195,50 @@ test('credential file-management grants remain separate from transfers across ma
   expect(grants.every(tools => tools.length === 1 && tools[0] === 'files')).toBe(true)
 })
 
-test('Gemini OAuth client can be configured, updated, rotated and disabled from Console', async ({ page }) => {
+test('multiple OAuth clients and RFC 7591 DCR toggle can be managed independently from Console', async ({ page }) => {
   await setup(page)
   await page.getByRole('button', { name: '连接凭证', exact: true }).click()
-  await page.getByRole('tab', { name: '接入指引' }).click()
-  await page.getByRole('button', { name: 'Gemini 网页端 (免终端配置)' }).click()
+  await page.getByRole('tab', { name: '接入与 OAuth 客户端' }).click()
 
-  const redirectBox = page.getByLabel(/Google 回调地址/)
-  await redirectBox.fill('https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-d286d82b275a70f8f5282480')
-  await page.getByRole('button', { name: '保存并生成 Client ID / Secret' }).click()
-  await expect(page.getByText('rcm-gemini-fixed123456', { exact: true })).toBeVisible()
-  await expect(page.getByText('rcm_gs_test_secret_1', { exact: true })).toBeVisible()
+  // Toggle DCR off then back on.
+  const dcrSwitch = page.getByRole('switch', { name: '切换动态客户端注册开关' })
+  await expect(dcrSwitch).toHaveAttribute('aria-checked', 'true')
+  await dcrSwitch.click()
+  await expect(dcrSwitch).toHaveAttribute('aria-checked', 'false')
+  await dcrSwitch.click()
+  await expect(dcrSwitch).toHaveAttribute('aria-checked', 'true')
 
-  await redirectBox.fill('https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-d286d82b275a70f8f5282480\nhttps://oauth-redirect-test.googleusercontent.com/r/app-2')
-  await page.getByRole('button', { name: '更新回调地址' }).click()
-  await expect(page.getByText('rcm-gemini-fixed123456', { exact: true })).toBeVisible()
+  // Create two separate Google/Gemini account clients independently.
+  await page.getByRole('button', { name: '新增客户端' }).click()
+  await page.locator('#oauth-client-name').fill('Gemini 个人号')
+  await page.locator('#oauth-client-redirects').fill('https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-personal')
+  await page.getByRole('button', { name: '保存并生成凭据' }).click()
+  await expect(page.getByText(/rcm-oauth-client-1/).first()).toBeVisible()
+  await expect(page.getByText(/rcm_os_test_secret_1/)).toBeVisible()
+
+  await page.getByRole('button', { name: '新增客户端' }).click()
+  await page.locator('#oauth-client-name').fill('Gemini 工作号')
+  await page.locator('#oauth-client-redirects').fill('https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-work')
+  await page.getByRole('button', { name: '保存并生成凭据' }).click()
+  await expect(page.getByText('Gemini 个人号', { exact: true })).toBeVisible()
+  await expect(page.getByText('Gemini 工作号', { exact: true })).toBeVisible()
+
+  // Edit callbacks and rotate secret for client 1 without touching client 2.
+  const row1 = page.locator('[data-client-id="rcm-oauth-client-1"]')
+  await row1.getByRole('button', { name: '编辑' }).click()
+  await page.locator('#oauth-client-redirects').fill('https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-personal\nhttps://app.custom.example/cb')
+  await page.getByRole('button', { name: '保存修改' }).click()
+  await expect(row1).toContainText('2 条回调')
 
   page.once('dialog', dialog => dialog.accept())
-  await page.getByRole('button', { name: '轮换 Secret' }).click()
-  await expect(page.getByText('rcm_gs_test_secret_2', { exact: true })).toBeVisible()
+  await row1.getByRole('button', { name: '轮换 Secret' }).click()
+  await expect(page.getByText(/rcm_os_test_secret_3/)).toBeVisible()
 
+  // Delete client 1; client 2 remains intact.
   page.once('dialog', dialog => dialog.accept())
-  await page.getByRole('button', { name: '停用', exact: true }).click()
-  await expect(page.getByRole('button', { name: '保存并生成 Client ID / Secret' })).toBeVisible()
+  await row1.getByRole('button', { name: '删除' }).click()
+  await expect(page.locator('[data-client-id="rcm-oauth-client-1"]')).toHaveCount(0)
+  await expect(page.locator('[data-client-id="rcm-oauth-client-2"]')).toBeVisible()
 })
 
 test('machine semantic tags and description can be edited and searched in MachinesView', async ({ page }) => {

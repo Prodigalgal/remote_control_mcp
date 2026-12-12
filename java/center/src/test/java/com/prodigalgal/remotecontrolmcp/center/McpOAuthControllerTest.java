@@ -69,13 +69,20 @@ class McpOAuthControllerTest {
     }
 
     @Test
-    void metadataAdvertisesOnlyImplementedCapabilities() {
+    void metadataAdvertisesImplementedCapabilitiesIncludingToggleableDcr() {
         var body = (String) geminiController(new McpPrincipalService()).authorizationServerMetadata().getBody();
         assertTrue(body.contains("\"response_types_supported\":[\"code\"]"));
         assertTrue(body.contains("\"grant_types_supported\":[\"authorization_code\",\"refresh_token\"]"));
         assertTrue(body.contains("\"code_challenge_methods_supported\":[\"S256\"]"));
         assertTrue(body.contains("\"token_endpoint_auth_methods_supported\":[\"none\",\"client_secret_basic\",\"client_secret_post\"]"));
-        assertFalse(body.contains("registration_endpoint"));
+        assertTrue(body.contains("\"registration_endpoint\":\"" + RESOURCE + "/oauth/register\""));
+        var dcrDisabledConfig = new CenterOAuthConfig(Map.of(
+                "RCM_CENTER_OAUTH_ENABLED", "true",
+                "RCM_CENTER_PUBLIC_BASE_URL", RESOURCE,
+                "RCM_CENTER_OAUTH_DCR_ENABLED", "false"));
+        var dcrDisabledBody = (String) new McpOAuthController(dcrDisabledConfig,
+                new McpOAuthService(dcrDisabledConfig, new McpPrincipalService())).authorizationServerMetadata().getBody();
+        assertFalse(dcrDisabledBody.contains("registration_endpoint"));
         var protectedResource = (String) geminiController(new McpPrincipalService()).protectedResourceMetadata().getBody();
         assertTrue(protectedResource.contains("\"authorization_servers\":[\"" + RESOURCE + "\"]"));
         assertTrue(protectedResource.contains("\"bearer_methods_supported\":[\"header\"]"));

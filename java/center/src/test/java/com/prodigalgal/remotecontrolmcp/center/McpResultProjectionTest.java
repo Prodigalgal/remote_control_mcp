@@ -94,7 +94,9 @@ class McpResultProjectionTest {
         var payload = (Map<?, ?>) McpConfiguration.immediateTaskResult(tasks, origin, new TaskView(failed)).structuredContent();
         var output = (Map<?, ?>) payload.get("output");
         assertTrue(((String) output.get("text")).endsWith("fatal error\n"));
-        assertEquals(log.length - 16 * 1024L, ((Number) output.get("cursor")).longValue());
+        assertEquals(log.length - McpConfiguration.DEFAULT_OUTPUT_PAGE, ((Number) output.get("cursor")).longValue());
+        assertEquals((long) log.length, ((Number) output.get("total_bytes")).longValue());
+        assertEquals(log.length - McpConfiguration.DEFAULT_OUTPUT_PAGE, ((Number) output.get("omitted_bytes")).longValue());
         assertEquals(created.id(), ((Map<?, ?>) payload.get("task")).get("id"));
 
         var detailed = (Map<?, ?>) McpConfiguration.taskResult(tasks, origin, new TaskView(failed),

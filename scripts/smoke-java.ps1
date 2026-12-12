@@ -184,9 +184,34 @@ try {
         if ([int]$badMetricsResponse.StatusCode -ne 401) {
             throw "metrics accepted an invalid Admin Token (HTTP $([int]$badMetricsResponse.StatusCode))"
         }
+        $oauthCreateReq = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::Post, "$base/api/v1/admin/oauth/clients")
+        [void]$oauthCreateReq.Headers.TryAddWithoutValidation('Authorization', "Bearer $adminToken")
+        $oauthPayload = @{
+            display_name = 'Smoke OAuth'
+            client_type = 'confidential'
+            redirect_uris = @('https://client.example.test/callback')
+            refresh_token_policy = 'reuse'
+        } | ConvertTo-Json -Depth 6 -Compress
+        $oauthCreateReq.Content = [System.Net.Http.StringContent]::new($oauthPayload, [System.Text.Encoding]::UTF8, 'application/json')
+        $oauthCreateResp = $metricsClient.SendAsync($oauthCreateReq).GetAwaiter().GetResult()
+        if (-not $oauthCreateResp.IsSuccessStatusCode) {
+            throw "oauth client create returned HTTP $([int]$oauthCreateResp.StatusCode)"
+        }
+        $oauthBody = $oauthCreateResp.Content.ReadAsStringAsync().GetAwaiter().GetResult() | ConvertFrom-Json
+        if (-not ([string]$oauthBody.client_id).StartsWith('rcm-oauth-') -or [string]::IsNullOrWhiteSpace([string]$oauthBody.client_secret)) {
+            throw 'oauth client create did not return client_id and client_secret'
+        }
+        $oauthDelReq = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::Delete, "$base/api/v1/admin/oauth/clients/$($oauthBody.client_id)")
+        [void]$oauthDelReq.Headers.TryAddWithoutValidation('Authorization', "Bearer $adminToken")
+        $oauthDelResp = $metricsClient.SendAsync($oauthDelReq).GetAwaiter().GetResult()
+        if (-not $oauthDelResp.IsSuccessStatusCode) {
+            throw "oauth client delete returned HTTP $([int]$oauthDelResp.StatusCode)"
+        }
     } finally {
         if ($metricsRequest) { $metricsRequest.Dispose() }
         if ($badMetricsRequest) { $badMetricsRequest.Dispose() }
+        if ($oauthCreateReq) { $oauthCreateReq.Dispose() }
+        if ($oauthDelReq) { $oauthDelReq.Dispose() }
         if ($metricsClient) { $metricsClient.Dispose() }
     }
     [pscustomobject]@{
@@ -194,6 +219,7 @@ try {
         initialize = 'ok'
         tools = 'ok'
         metrics = 'ok'
+        oauth_clients = 'ok'
         mcp = "$base/mcp"
     } | ConvertTo-Json -Compress
 } finally {

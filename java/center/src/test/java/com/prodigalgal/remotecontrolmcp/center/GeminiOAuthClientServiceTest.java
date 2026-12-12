@@ -53,9 +53,10 @@ class GeminiOAuthClientServiceTest {
                     beans.getBeanProvider(GeminiOAuthClientService.class),
                     beans.getBeanProvider(McpOAuthService.class));
 
-            // Before configuring, metadata only advertises public CIMD auth ("none").
+            // Metadata advertises all supported OAuth 2.1 client authentication methods generically.
             var initialMeta = (String) oauthController.authorizationServerMetadata().getBody();
-            assertTrue(initialMeta.contains("\"token_endpoint_auth_methods_supported\":[\"none\"]"));
+            assertTrue(initialMeta.contains(
+                    "\"token_endpoint_auth_methods_supported\":[\"none\",\"client_secret_basic\",\"client_secret_post\"]"));
             assertEquals(401, admin.geminiOAuthStatus("Bearer wrong").get(1, TimeUnit.SECONDS).getStatusCode().value());
 
             var initialStatus = (Map<?, ?>) admin.geminiOAuthStatus("Bearer admin").get(1, TimeUnit.SECONDS).getBody();
@@ -152,7 +153,7 @@ class GeminiOAuthClientServiceTest {
             assertEquals(true, disabled.get("disabled"));
             assertEquals(false, disabled.get("configured"));
             assertTrue(((String) oauthController.authorizationServerMetadata().getBody())
-                    .contains("\"token_endpoint_auth_methods_supported\":[\"none\"]"));
+                    .contains("\"token_endpoint_auth_methods_supported\":[\"none\",\"client_secret_basic\",\"client_secret_post\"]"));
             assertTrue(oauthService.resolve(refreshedToken.accessToken()).isEmpty());
             assertEquals(400, oauthController.token("refresh_token", clientId, rotatedSecret, null,
                     null, null, null, refreshedToken.refreshToken(), RESOURCE + "/mcp").getStatusCode().value());

@@ -1846,6 +1846,146 @@ table.permission-matrix tbody tr[data-selected='true'] td:first-child {
   color: var(--accent-cyan, var(--accent-primary));
 }
 
+/* ---- Platform-Agnostic OAuth Clients Manager ---- */
+.oauth-panel-card {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.oauth-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.oauth-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 38px;
+  height: 22px;
+  padding: 2px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--glass-border);
+  background: var(--glass-control-bg);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background var(--duration-fast) var(--ease-smooth), border-color var(--duration-fast) var(--ease-smooth);
+}
+
+.oauth-switch.on {
+  background: var(--accent-emerald);
+  border-color: transparent;
+}
+
+.oauth-switch:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.oauth-switch-thumb {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);
+  transform: translateX(0);
+  transition: transform var(--duration-fast) var(--ease-spring);
+}
+
+.oauth-switch.on .oauth-switch-thumb {
+  transform: translateX(16px);
+}
+
+.oauth-client-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.oauth-client-row {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px 11px;
+  border-radius: var(--radius-md);
+  background: var(--glass-control-bg);
+  border: 1px solid var(--glass-border-subtle);
+  transition: border-color var(--duration-fast) var(--ease-smooth);
+}
+
+.oauth-client-row:hover {
+  border-color: var(--glass-border);
+}
+
+.oauth-client-row.disabled {
+  opacity: 0.72;
+}
+
+.oauth-client-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.oauth-client-badges {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.oauth-client-id-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--glass-input-bg);
+  border: 1px solid var(--glass-border-subtle);
+}
+
+.oauth-client-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.oauth-editor-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 11px 12px;
+  border-radius: var(--radius-md);
+  background: linear-gradient(155deg, rgba(45, 156, 255, 0.08) 0%, rgba(56, 214, 232, 0.04) 100%), var(--glass-control-bg);
+  border: 1px solid var(--accent-primary-border);
+}
+
+.oauth-secret-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 11px;
+  border-radius: var(--radius-md);
+  background: var(--accent-emerald-soft);
+  border: 1px solid var(--accent-emerald-border);
+}
+
+.oauth-endpoints-details summary {
+  cursor: pointer;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  user-select: none;
+}
+
 /* ---- Mobile Helpers ---- */
 @media (max-width: 640px) {
   .form-row,

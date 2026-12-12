@@ -7,7 +7,7 @@
 | `machines[].id` | 默认 | 后续操作的机器句柄。 |
 | `machines[].name` | 默认 | 让人和模型区分机器。 |
 | `machines[].os`、`arch` | 默认 | 判断命令语法和组件平台。 |
-| `machines[].version` | 默认 | 判断 Agent 是否落后。 |
+| `machines[].version` | 默认，非空时 | 判断 Agent 是否落后；未上报时省略。 |
 | `machines[].tags`、`description` | 默认，有配置时 | Console 配置的语义标签与用途备注，帮助模型按自然语言准确选机并支持 `query` 匹配。 |
 | `machines[].capabilities` | 默认，最多 16 项 | 宿主机运行时能力摘要；超出时才给 `capabilities_truncated=true`。 |
 | `machines[].allowed_tools` | 默认 | 当前凭证在该机器上实际可用且宿主支持的 MCP v2 工具名列表（已过滤权限与能力）。 |
@@ -29,7 +29,8 @@
 | `task.attempt` | 重试后；详情总是给 | 区分新旧执行尝试。 |
 | `task.progress_phase`、`progress_percent`、`progress_message` | 非终态且实际报告时；详情保留最后报告 | 避免完成或失败后仍显示“运行中 0%”；消息默认最多 256 字符。 |
 | `task.progress_current`、`progress_total`、`progress_unit` | 无百分比且有值时 | 百分比不存在时仍可展示传输/步骤进度；详情可同时给两种表示。 |
-| `output.text` 或 `output.data`、`cursor`、`next_cursor`、`more` | 请求输出且有内容时 | 命令/文本使用 `text`，完整浏览器结果使用结构化 `data`。空输出省略；默认 16 KiB，可指定 `limit` 或 `tail_bytes`。 |
+| `output.text` 或 `output.data`、`cursor`、`next_cursor`、`more` | 请求输出且有内容时 | 命令/文本使用 `text`，完整浏览器结果使用结构化 `data`。空输出省略；默认 8 KiB（可指定 `limit` 或 `tail_bytes`，上限 64 KiB）。命令输出默认经 `McpOutputSanitizer` 剥离 ANSI 转义序列与 `\r` 进度条覆盖帧并压缩连续空行，传 `raw_output=true` 可获取未净化原始文本。 |
+| `output.total_bytes`、`omitted_bytes` | 输出截断或非零偏移时 | 告知总字节数与未返回字节数，便于模型决定 `tail_bytes` 或继续翻页；短完整输出省略。 |
 | 浏览器 `data.warnings`、`warning_count` | 有警告时 | 优先显示网络、页面和控制台错误，不复制所有常规事件。 |
 | 浏览器 `data.truncated`、`detail_available` | 截短或保留详情时 | 明确提示内容不完整，避免把截短结果当完整观察；`task_read(cursor=0, detail=true, limit=65536)` 读取保留详情。 |
 | 浏览器 `data.diagnostics` | 详情 | 有界网络、控制台和页面事件；完整结构化对象仍超过预算时继续缩减并标记 `truncated`，不截断 JSON 或元素引用。 |
@@ -38,7 +39,7 @@
 | files 的 `result.encoding`、`bom`、`cursor`、`next_cursor`、`sha256` | 文本读取时 | 按原始文件字节继续读取；保留编码/BOM，小文件的 SHA-256 用于写前版本检查。 |
 | `failure.outcome_unknown` | 修改任务失败且结果不确定时 | 可能已经产生部分修改，应先检查目标，不能因失败状态直接重放操作。 |
 | `artifact.sha256`、`bytes`、`mime_type` | 有任务制品时 | 校验完整性、判断大小和展示方式。 |
-| `artifact.inline` | 仅小图片内联时 | 告知图片内容已随结果返回；执行短等结果自动附带小截图，`task_read` 仅在 `include_artifact=true` 时附带像素。 |
+| `artifact.inline`、`inline_skipped_reason` | 仅小图片内联 / 超出预算时 | 告知图片内容已随结果返回（默认内联预算 1.5 MiB，可用 `RCM_CENTER_MCP_MAX_INLINE_IMAGE_BYTES` 调整，最大 5 MiB）；超出预算时返回 `inline_skipped_reason=exceeds_inline_budget` 并提示使用 `desktop_observe(operation='screenshot_region')`。 |
 | `transfer.transfer_id`、`artifact_id`、`status` | 文件传输时 | 恢复传输和文件的稳定句柄。 |
 | `transfer.bytes`、`bytes_transferred` | 未完成且有意义时 | 展示传输进度；完成后与文件大小重复，默认省略。 |
 | `transfer.error` | 失败时 | 直接解释传输失败。 |
@@ -52,13 +53,13 @@
 
 `task_read(change_seq=..., wait_ms=...)` 默认只观察变化，不重复读取旧输出；显式 `include_output=true`，或指定 `cursor` / `tail_bytes` / `limit`，才同时读取日志。同时传入 `tail_bytes` 与 `limit` 时自动取较小预算；`include_output=false` 与 `limit` 同时传入时忽略 `limit`，但仍拒绝与 `cursor` / `tail_bytes` / `source_encoding` 混用。截图元数据始终可见，像素由 `include_artifact=true` 单独获取。
 
-`task_read` 按认证主体、执行会话有效期和当前机器/工具授权恢复任务，连接 ID 变化不会丢失读取能力。客户端提供的 `_meta["openai/session"]` 只用于归并会话记录，缺失时使用传输连接 ID；它不能替代任何身份或权限检查。文件传输任务完成后，`task_read` 同时返回原有 transfer/file 句柄及标准 MCP `resource_link`，无需再次发起下载任务。
+`task_read` 按认证主体、执行会话有效期和当前机器/工具授权恢复任务，连接 ID 变化不会丢失读取能力。客户端提供的 `_meta["rcm/session"]` / `_meta["session_id"]`（兼容 `_meta["openai/session"]`）只用于归并会话记录，缺失时使用传输连接 ID；它不能替代任何身份或权限检查。文件传输任务完成后，`task_read` 同时返回原有 transfer/file 句柄及标准 MCP `resource_link`，无需再次发起下载任务。
 
 浏览器操作使用顶层扁平参数（`action`、`url`、`ref`/`selector`、`duration_ms`、`action_timeout_ms`、`include_snapshot`、`detail`），不再嵌套 `request` 对象。`include_snapshot=true` 在完成操作后一起返回页面观察，减少一次调用；`action_timeout_ms` 只限制本次页面操作，顶层 `timeout_seconds` 仍限制整个任务；等待动作的持续时间用 `duration_ms`（区别于 MCP 响应等待 `wait_ms`）。如果操作完成但可选观察失败，结果保留成功操作并提供 `observation_error`，避免重复点击或提交。
 
-`artifact(get/read, delivery_mode=inline)` 的文本使用同样的 `output.text` 分页格式，默认 16 KiB、最大 64 KiB。`cursor`、`next_cursor` 是原始 UTF-8 字节偏移；边界不拆断中文或 emoji，极小预算允许多出最多 3 字节以返回完整字符。`file.bytes` 和 `file.sha256` 描述完整文件，完整内容通过下载 URL 获取，不把一页摘要当完整文件。`delivery_mode` 控制展示方式，显式 `wait_ms` 独立控制等待；`async` 未指定等待时立即返回，指定正数时先短等后返回句柄。
+`artifact(get/read, delivery_mode=inline)` 的文本使用同样的 `output.text` 分页格式，默认 8 KiB、最大 64 KiB。`cursor`、`next_cursor` 是原始 UTF-8 字节偏移；边界不拆断中文或 emoji，极小预算允许多出最多 3 字节以返回完整字符。`file.bytes` 和 `file.sha256` 描述完整文件，完整内容通过下载 URL 获取，不把一页摘要当完整文件。`delivery_mode` 控制展示方式，显式 `wait_ms` 独立控制等待；`async` 未指定等待时立即返回，指定正数时先短等后返回句柄。
 
-`files_read(list/search)` 返回一页目录条目；下一页用新的 `files_read` 请求传入 `offset=result.next_offset`。`files_read(read)` 的下一页传入 `offset=result.next_cursor`，游标基于原始文件字节，UTF-8/GB18030/UTF-16 不拆断字符。`files_write` 独立承担所有写入、建目录、复制/移动/删除和 ZIP 压缩/解压操作。`task_read` 只观察原任务及其已有结果，不能用日志 `cursor` 代替文件页偏移。`include_output=false` 省略文件结果，重新读取不会再次执行文件操作。
+`files_read(list/search)` 默认每页返回 25 条目录条目（上限 100），`files_read(read)` 默认每页 8 KiB（上限 64 KiB）；下一页用新的 `files_read` 请求传入 `offset=result.next_offset` 或 `offset=result.next_cursor`，游标基于原始文件字节，UTF-8/GB18030/UTF-16 不拆断字符。`files_write` 独立承担所有写入、建目录、复制/移动/删除和 ZIP 压缩/解压操作。`task_read` 只观察原任务及其已有结果，不能用日志 `cursor` 代替文件页偏移。`include_output=false` 省略文件结果，重新读取不会再次执行文件操作。
 
 `artifact(get)` 取回一个普通文件，MIME 默认从文件名推断，中文文件名通过 JSON 元数据和标准 UTF-8 Content-Disposition 传递。可下载文件通过标准 MCP `resource_link` 提供文件名、MIME、大小和签名地址；该工具不自动挂载 iframe。
 

@@ -544,6 +544,79 @@ class McpToolContractTest {
         assertEquals(1, fixture.tasks().totalCount());
     }
 
+    @Test
+    void commandOutputSanitizesAnsiAndProgressBarsByDefaultAndSupportsRawOptOut() {
+        var fixture = fixture();
+        var access = new McpAccessService();
+        var created = create(fixture, TaskKind.COMMAND, "npm ci", "sanitize-test");
+        var attempt = start(fixture, created.id());
+        var rawLog = "\u001B[32mFetching 10%\rFetching 100%\u001B[0m\n\n\n\nDone\n" + "x".repeat(10000);
+        fixture.tasks().appendOutput(fixture.machineId(), created.id(), 0,
+                rawLog.getBytes(StandardCharsets.UTF_8), attempt);
+        fixture.tasks().updateState(fixture.machineId(), created.id(),
+                new TaskUpdateRequest(TaskStatus.COMPLETED, 0, null, null, Instant.now(), false), attempt);
+
+        var sanitized = McpConfiguration.taskReadModel(fixture.tasks(), access, TaskOrigin.configured(),
+                request("task_read", Map.of("task_id", created.id())));
+        assertFalse(Boolean.TRUE.equals(sanitized.isError()), sanitized.content().toString());
+        @SuppressWarnings("unchecked") var sanitizedPayload = (Map<String, Object>) sanitized.structuredContent();
+        valid(McpConfiguration.modelOutputSchema("task_read"), sanitizedPayload);
+        var output = (Map<?, ?>) sanitizedPayload.get("output");
+        var text = String.valueOf(output.get("text"));
+        assertTrue(text.startsWith("Fetching 100%\n\nDone\n"), text);
+        assertFalse(text.contains("\u001B"));
+        assertEquals(true, output.get("more"));
+        assertEquals((long) rawLog.getBytes(StandardCharsets.UTF_8).length, ((Number) output.get("total_bytes")).longValue());
+        assertTrue(((Number) output.get("omitted_bytes")).longValue() > 0);
+        assertTrue(String.valueOf(sanitizedPayload.get("next_hint")).contains("bytes remaining"));
+
+        var raw = McpConfiguration.taskReadModel(fixture.tasks(), access, TaskOrigin.configured(),
+                request("task_read", Map.of("task_id", created.id(), "raw_output", true, "limit", 64)));
+        var rawText = String.valueOf(((Map<?, ?>) ((Map<?, ?>) raw.structuredContent()).get("output")).get("text"));
+        assertTrue(rawText.contains("\u001B[32m"), rawText);
+        assertTrue(rawText.contains("Fetching 10%\r"), rawText);
+    }
+
+    @Test
+    void oversizedImageSkipsInlineAndRecommendsScreenshotRegion() throws Exception {
+        assertEquals(McpConfiguration.DEFAULT_INLINE_IMAGE_BYTES, McpConfiguration.resolveInlineImageLimit(Map.of()));
+        assertEquals(64 * 1024, McpConfiguration.resolveInlineImageLimit(Map.of("RCM_CENTER_MCP_MAX_INLINE_IMAGE_BYTES", "1024")));
+        assertEquals(5 * 1024 * 1024, McpConfiguration.resolveInlineImageLimit(Map.of("RCM_CENTER_MCP_MAX_INLINE_IMAGE_BYTES", "99999999")));
+        assertEquals(2 * 1024 * 1024, McpConfiguration.resolveInlineImageLimit(Map.of("RCM_CENTER_MCP_MAX_INLINE_IMAGE_BYTES", String.valueOf(2 * 1024 * 1024))));
+
+        var fixture = fixture();
+        var created = create(fixture, TaskKind.DESKTOP, null, "oversized-image-test");
+        var attempt = start(fixture, created.id());
+        var bigImage = new byte[McpConfiguration.DEFAULT_INLINE_IMAGE_BYTES + 128];
+        bigImage[0] = (byte) 0x89;
+        bigImage[1] = 0x50;
+        var sha = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bigImage));
+        fixture.tasks().appendArtifact(fixture.machineId(), created.id(), "image/png", sha, bigImage, attempt);
+        fixture.tasks().updateState(fixture.machineId(), created.id(),
+                new TaskUpdateRequest(TaskStatus.COMPLETED, 0, null, null, Instant.now(), false), attempt);
+
+        var view = new TaskView(fixture.tasks().findFor(TaskOrigin.configured(), created.id()).orElseThrow());
+        var result = McpConfiguration.immediateTaskResult(fixture.tasks(), TaskOrigin.configured(), view);
+        assertFalse(result.content().stream().anyMatch(McpSchema.ImageContent.class::isInstance));
+        @SuppressWarnings("unchecked") var payload = (Map<String, Object>) result.structuredContent();
+        var artifact = (Map<?, ?>) payload.get("artifact");
+        assertEquals("exceeds_inline_budget", artifact.get("inline_skipped_reason"));
+        assertTrue(String.valueOf(payload.get("next_hint")).contains("screenshot_region"));
+    }
+
+    @Test
+    void genericSessionCorrelationMetaWorksAcrossPlatforms() {
+        var principal = new McpPrincipal("owner", "token-1", "Owner", Set.of("mcp:read"), false, null);
+        var rcmMeta = new McpSchema.CallToolRequest("machines", Map.of(), Map.of("rcm/session", "generic-conv"));
+        var genericMeta = new McpSchema.CallToolRequest("machines", Map.of(), Map.of("session_id", "generic-conv"));
+        var openaiMeta = new McpSchema.CallToolRequest("machines", Map.of(), Map.of("openai/session", "generic-conv"));
+        var fromRcm = McpConfiguration.conversationOrigin(principal, "conn-a", rcmMeta);
+        var fromGeneric = McpConfiguration.conversationOrigin(principal, "conn-b", genericMeta);
+        var fromOpenAi = McpConfiguration.conversationOrigin(principal, "conn-c", openaiMeta);
+        assertEquals(fromRcm.connectionId(), fromGeneric.connectionId());
+        assertEquals(fromRcm.connectionId(), fromOpenAi.connectionId());
+    }
+
     private static void assertNoComplexKeywords(Object node, String path) {
         if (node instanceof Map<?, ?> map) {
             for (var entry : map.entrySet()) {

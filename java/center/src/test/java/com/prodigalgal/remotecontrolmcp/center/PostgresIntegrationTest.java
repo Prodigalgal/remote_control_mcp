@@ -883,6 +883,86 @@ class PostgresIntegrationTest {
         }
     }
 
+    @Test
+    void genericOAuthClientsMultiAccountIsolationAndDcrSettingPersistAcrossRestart() throws Exception {
+        var beans = new StaticListableBeanFactory();
+        beans.addBean("jdbc", jdbc);
+        beans.addBean("transactions", transactions);
+        beans.addBean("access", new McpAccessService(jdbc));
+        var principals = new McpPrincipalService(beans.getBeanProvider(JdbcTemplate.class),
+                beans.getBeanProvider(TransactionTemplate.class), beans.getBeanProvider(McpAccessService.class));
+        var resource = "https://remote-control-mcp-center.example.com";
+        var config = new CenterOAuthConfig(Map.of(
+                "RCM_CENTER_OAUTH_ENABLED", "true",
+                "RCM_CENTER_OAUTH_ISSUER", resource,
+                "RCM_CENTER_OAUTH_RESOURCE", resource));
+        var principalId = "oauth_multi_it_" + UUID.randomUUID().toString().replace("-", "");
+        String clientIdA = null;
+        String clientIdB = null;
+        String dcrClientId = null;
+        try {
+            var clients = new OAuthClientService(config,
+                    beans.getBeanProvider(JdbcTemplate.class), beans.getBeanProvider(TransactionTemplate.class));
+            var createdA = clients.createConsoleClient("Gemini 账号 A", "confidential",
+                    List.of("https://oauth-redirect.googleusercontent.com/r/it-acc-a"), List.of(), "reuse");
+            var createdB = clients.createConsoleClient("Gemini 账号 B", "confidential",
+                    List.of("https://oauth-redirect.googleusercontent.com/r/it-acc-b"), List.of(), "reuse");
+            var dcr = clients.registerDynamicClient("Claude IT",
+                    List.of("https://claude.ai/api/mcp/auth_callback"), "none",
+                    List.of("authorization_code", "refresh_token"), List.of("code"), "203.0.113.10");
+            clientIdA = createdA.client().clientId();
+            clientIdB = createdB.client().clientId();
+            dcrClientId = dcr.clientId();
+
+            clients.setDcrEnabled(false);
+
+            // Simulate full Center restart with fresh service instances backed only by PostgreSQL.
+            var restartedClients = new OAuthClientService(config,
+                    beans.getBeanProvider(JdbcTemplate.class), beans.getBeanProvider(TransactionTemplate.class));
+            assertFalse(restartedClients.isDcrEnabled());
+            assertTrue(restartedClients.authenticate(clientIdA, createdA.clientSecret()));
+            assertTrue(restartedClients.authenticate(clientIdB, createdB.clientSecret()));
+            assertTrue(restartedClients.isValidClient(dcrClientId));
+
+            var restartedBeans = new StaticListableBeanFactory();
+            restartedBeans.addBean("jdbc", jdbc);
+            restartedBeans.addBean("transactions", transactions);
+            restartedBeans.addBean("oauthClients", restartedClients);
+            var restartedOAuth = new McpOAuthService(config, principals,
+                    restartedBeans.getBeanProvider(JdbcTemplate.class),
+                    restartedBeans.getBeanProvider(TransactionTemplate.class),
+                    null,
+                    restartedBeans.getBeanProvider(OAuthClientService.class));
+
+            var source = principals.issue(new McpPrincipalService.IssueRequest(principalId, "Multi OAuth IT",
+                    7200L, Set.of("mcp:read"), Map.of("oauth-multi-machine", Set.of("task_read"))));
+            var verifier = "postgres-multi-oauth-verifier-with-more-than-forty-three-chars";
+            var challenge = Base64.getUrlEncoder().withoutPadding().encodeToString(
+                    MessageDigest.getInstance("SHA-256").digest(verifier.getBytes(StandardCharsets.US_ASCII)));
+            var codeA = restartedOAuth.issueAuthorizationCode(clientIdA,
+                    "https://oauth-redirect.googleusercontent.com/r/it-acc-a", challenge, "S256",
+                    "mcp:read offline_access", resource, source.token());
+            var tokenA = restartedOAuth.exchangeAuthorizationCode(clientIdA,
+                    "https://oauth-redirect.googleusercontent.com/r/it-acc-a", codeA.code(), verifier, resource);
+            var codeB = restartedOAuth.issueAuthorizationCode(clientIdB,
+                    "https://oauth-redirect.googleusercontent.com/r/it-acc-b", challenge, "S256",
+                    "mcp:read offline_access", resource, source.token());
+            var tokenB = restartedOAuth.exchangeAuthorizationCode(clientIdB,
+                    "https://oauth-redirect.googleusercontent.com/r/it-acc-b", codeB.code(), verifier, resource);
+
+            // Deleting account A revokes ONLY account A's tokens while account B remains active.
+            assertTrue(restartedClients.deleteClient(clientIdA));
+            assertTrue(restartedOAuth.resolve(tokenA.accessToken()).isEmpty());
+            assertTrue(restartedOAuth.resolve(tokenB.accessToken()).isPresent());
+        } finally {
+            if (clientIdA != null) jdbc.update("DELETE FROM rcm_oauth_client WHERE client_id = ?", clientIdA);
+            if (clientIdB != null) jdbc.update("DELETE FROM rcm_oauth_client WHERE client_id = ?", clientIdB);
+            if (dcrClientId != null) jdbc.update("DELETE FROM rcm_oauth_client WHERE client_id = ?", dcrClientId);
+            jdbc.update("DELETE FROM rcm_center_setting WHERE setting_key = ?", OAuthClientService.SETTING_DCR_ENABLED);
+            jdbc.update("DELETE FROM rcm_principal WHERE principal_id = ?", principalId);
+        }
+    }
+
     private UpgradeService postgresUpgrades(AgentRegistry registry) {
         var beans = new StaticListableBeanFactory();
         beans.addBean("jdbc", jdbc); beans.addBean("transactions", transactions);

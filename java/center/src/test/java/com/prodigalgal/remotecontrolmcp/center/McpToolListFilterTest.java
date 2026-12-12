@@ -109,6 +109,23 @@ class McpToolListFilterTest {
             assertNoComplexSchemaKeywords(tool.get("inputSchema"), name);
         }
 
+        // Verify tools/list payload stays lean under the context-budget byte ceiling.
+        var serializedToolsBytes = McpJsonDefaults.getMapper().writeValueAsString(allTools)
+                .getBytes(StandardCharsets.UTF_8).length;
+        assertTrue(serializedToolsBytes < 26_000,
+                "Full 11-tool tools/list JSON exceeded context budget ceiling: " + serializedToolsBytes + " bytes");
+
+        // Verify capability-aware filtering hides desktop/browser/artifact schemas for headless Linux-only credentials.
+        var headlessEnroll = enrollments.issue("headless-linux-agent", Duration.ofHours(1));
+        var headlessMachine = agents.register(new RegisterRequest("headless-linux-agent", "host-headless", "host-headless",
+                "linux", "amd64", "v2", "/srv", List.of("command", "files")), headlessEnroll.token());
+        var headlessWildcard = principals.issue(new McpPrincipalService.IssueRequest("filter-user", "headless-full", 3600L,
+                Set.of("mcp:read", "mcp:execute"),
+                Map.of(headlessMachine.machineId(), Set.of("command", "files", "desktop", "browser", "artifact", "task_read", "task_cancel"))));
+        var headlessTools = fetchToolsList(client, headlessWildcard.token());
+        assertEquals(List.of("machines", "files_read", "files_write", "command", "task_read", "task_cancel"),
+                toolNames(headlessTools));
+
         // Verify tools/call passes through unfiltered and returns enriched machine tags & allowed_tools.
         var session = initializeSession(client, commandOnly.token());
         var callJson = postMcp(client, commandOnly.token(), session,

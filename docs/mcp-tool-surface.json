@@ -26,8 +26,8 @@
     "artifact_get",
     "artifact_read"
   ],
-  "max_mcp_json_chars": 196608,
-  "max_inline_image_bytes": 5242880,
+  "max_mcp_json_chars": 98304,
+  "max_inline_image_bytes": 1572864,
   "execution_model": "full-host",
   "cwd_semantics": "working-directory-hint-only"
 }

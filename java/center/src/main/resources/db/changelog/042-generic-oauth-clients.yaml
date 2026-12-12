@@ -1,0 +1,121 @@
+databaseChangeLog:
+  - changeSet:
+      id: 042-generic-oauth-clients
+      author: remote-connect-mcp
+      labels: oauth,authentication
+      contexts: postgres
+      runInTransaction: true
+      preConditions:
+        - dbms:
+            type: postgresql
+      changes:
+        - createTable:
+            tableName: rcm_oauth_client
+            columns:
+              - column:
+                  name: client_id
+                  type: varchar(256)
+                  constraints:
+                    nullable: false
+              - column:
+                  name: display_name
+                  type: varchar(128)
+                  constraints:
+                    nullable: false
+              - column:
+                  name: client_type
+                  type: varchar(32)
+                  defaultValue: confidential
+                  constraints:
+                    nullable: false
+              - column:
+                  name: registration_source
+                  type: varchar(32)
+                  defaultValue: console
+                  constraints:
+                    nullable: false
+              - column:
+                  name: client_secret_hash
+                  type: varchar(64)
+              - column:
+                  name: secret_hint
+                  type: varchar(32)
+                  defaultValue: ""
+                  constraints:
+                    nullable: false
+              - column:
+                  name: redirect_uris_json
+                  type: jsonb
+                  defaultValueComputed: "'[]'::jsonb"
+                  constraints:
+                    nullable: false
+              - column:
+                  name: extra_form_origins_json
+                  type: jsonb
+                  defaultValueComputed: "'[]'::jsonb"
+                  constraints:
+                    nullable: false
+              - column:
+                  name: refresh_token_policy
+                  type: varchar(16)
+                  defaultValue: reuse
+                  constraints:
+                    nullable: false
+              - column:
+                  name: enabled
+                  type: boolean
+                  defaultValueBoolean: true
+                  constraints:
+                    nullable: false
+              - column:
+                  name: created_at
+                  type: timestamptz
+                  defaultValueComputed: CURRENT_TIMESTAMP
+                  constraints:
+                    nullable: false
+              - column:
+                  name: updated_at
+                  type: timestamptz
+                  defaultValueComputed: CURRENT_TIMESTAMP
+                  constraints:
+                    nullable: false
+        - addPrimaryKey:
+            tableName: rcm_oauth_client
+            columnNames: client_id
+            constraintName: pk_rcm_oauth_client
+        - createTable:
+            tableName: rcm_center_setting
+            columns:
+              - column:
+                  name: setting_key
+                  type: varchar(64)
+                  constraints:
+                    nullable: false
+              - column:
+                  name: setting_value
+                  type: varchar(256)
+                  constraints:
+                    nullable: false
+              - column:
+                  name: updated_at
+                  type: timestamptz
+                  defaultValueComputed: CURRENT_TIMESTAMP
+                  constraints:
+                    nullable: false
+        - addPrimaryKey:
+            tableName: rcm_center_setting
+            columnNames: setting_key
+            constraintName: pk_rcm_center_setting
+        - sql:
+            splitStatements: true
+            sql: |
+              INSERT INTO rcm_oauth_client (
+                  client_id, display_name, client_type, registration_source,
+                  client_secret_hash, secret_hint, redirect_uris_json,
+                  extra_form_origins_json, refresh_token_policy, enabled, created_at, updated_at
+              )
+              SELECT client_id, 'Gemini (已迁移)', 'confidential', 'console',
+                     client_secret_hash, COALESCE(secret_hint, ''), redirect_uris_json,
+                     '[]'::jsonb, 'reuse', true, created_at, updated_at
+                FROM rcm_oauth_gemini_client
+              ON CONFLICT (client_id) DO NOTHING;
