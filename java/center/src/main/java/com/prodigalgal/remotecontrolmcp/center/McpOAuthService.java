@@ -36,6 +36,7 @@ public final class McpOAuthService {
     private final McpPrincipalService principals;
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transactions;
+    private final GeminiOAuthClientService geminiClients;
     private final Map<String, AuthorizationCode> codes = new ConcurrentHashMap<>();
     private final Map<String, OAuthToken> accessTokens = new ConcurrentHashMap<>();
     private final Map<String, OAuthToken> refreshTokens = new ConcurrentHashMap<>();
@@ -43,18 +44,34 @@ public final class McpOAuthService {
     @org.springframework.beans.factory.annotation.Autowired
     public McpOAuthService(CenterOAuthConfig config, McpPrincipalService principals,
                            ObjectProvider<JdbcTemplate> jdbcProvider,
-                           ObjectProvider<TransactionTemplate> transactionProvider) {
+                           ObjectProvider<TransactionTemplate> transactionProvider,
+                           ObjectProvider<GeminiOAuthClientService> geminiClientProvider) {
         this.config = config;
         this.principals = principals;
         this.jdbc = jdbcProvider == null ? null : jdbcProvider.getIfAvailable();
         this.transactions = transactionProvider == null ? null : transactionProvider.getIfAvailable();
+        var providedGemini = geminiClientProvider == null ? null : geminiClientProvider.getIfAvailable();
+        this.geminiClients = providedGemini != null ? providedGemini
+                : new GeminiOAuthClientService(config, jdbcProvider, transactionProvider);
     }
 
-    McpOAuthService(CenterOAuthConfig config, McpPrincipalService principals) {
+    McpOAuthService(CenterOAuthConfig config, McpPrincipalService principals,
+                    ObjectProvider<JdbcTemplate> jdbcProvider,
+                    ObjectProvider<TransactionTemplate> transactionProvider) {
+        this(config, principals, jdbcProvider, transactionProvider, null);
+    }
+
+    McpOAuthService(CenterOAuthConfig config, McpPrincipalService principals,
+                    GeminiOAuthClientService geminiClients) {
         this.config = config;
         this.principals = principals;
         this.jdbc = null;
         this.transactions = null;
+        this.geminiClients = geminiClients == null ? new GeminiOAuthClientService(config) : geminiClients;
+    }
+
+    McpOAuthService(CenterOAuthConfig config, McpPrincipalService principals) {
+        this(config, principals, (GeminiOAuthClientService) null);
     }
 
     /** Resolve an OAuth access token to the same principal model as opaque RCM tokens. */
@@ -126,7 +143,7 @@ public final class McpOAuthService {
     public TokenResponse exchangeAuthorizationCode(String clientId, String redirectUri,
                                                     String code, String codeVerifier, String resource) {
         ensureEnabled();
-        if (!config.validClientRedirect(clientId, redirectUri) || code == null || code.isBlank()
+        if (!validClientRedirect(clientId, redirectUri) || code == null || code.isBlank()
                 || codeVerifier == null || codeVerifier.isBlank() || !config.validResource(resource)) {
             throw new OAuthException("invalid_grant", "authorization code is invalid");
         }
@@ -157,7 +174,7 @@ public final class McpOAuthService {
 
     public TokenResponse refresh(String clientId, String refreshToken, String resource) {
         ensureEnabled();
-        if (clientId == null || !config.validClientId(clientId) || !config.validResource(resource)) {
+        if (clientId == null || !validClientId(clientId) || !config.validResource(resource)) {
             throw new OAuthException("invalid_request", "client_id or resource is invalid");
         }
         var value = normalize(refreshToken);
@@ -168,7 +185,7 @@ public final class McpOAuthService {
                 throw new OAuthException("invalid_grant", "refresh token is invalid");
             }
             return transactions.execute(status -> {
-                if (config.isGeminiClient(clientId)) {
+                if (isGeminiClient(clientId)) {
                     ensureSourceTokenActive(stored.sourceTokenId());
                     var updated = jdbc.update("""
                             UPDATE rcm_oauth_refresh_token
@@ -195,18 +212,53 @@ public final class McpOAuthService {
             }
             ensureSourceTokenActive(stored.sourceTokenId());
             source.set(stored);
-            if (!config.isGeminiClient(clientId)) return null;
+            if (!isGeminiClient(clientId)) return null;
             var expiry = Instant.now().plus(config.refreshTokenTtl());
             if (stored.expiresAt().isAfter(expiry)) expiry = stored.expiresAt();
             return new OAuthToken(stored.token(), stored.clientId(), stored.principalId(), stored.sourceTokenId(),
                     stored.displayName(), stored.scopes(), stored.createdAt(), expiry, null, stored.principal());
         });
-        return config.isGeminiClient(clientId)
+        return isGeminiClient(clientId)
                 ? issueMemoryAccessToken(source.get(), value) : issueMemoryTokens(source.get());
     }
 
     public boolean isEnabledAndConfigured() {
         return config.enabled() && config.isConfigured();
+    }
+
+    public boolean geminiConfigured() {
+        return geminiClients.isConfigured();
+    }
+
+    public boolean isGeminiClient(String clientId) {
+        return geminiClients.isGeminiClient(clientId);
+    }
+
+    public boolean validClientId(String clientId) {
+        return geminiClients.isGeminiClient(clientId) || config.validClientId(clientId);
+    }
+
+    public boolean validClientRedirect(String clientId, String redirectUri) {
+        return geminiClients.validRedirect(clientId, redirectUri) || config.validClientRedirect(clientId, redirectUri);
+    }
+
+    public boolean validRedirectUri(String redirectUri) {
+        return geminiClients.isKnownRedirectUri(redirectUri) || config.validRedirectUri(redirectUri);
+    }
+
+    public boolean authenticateClient(String clientId, String clientSecret) {
+        if (geminiClients.isGeminiClient(clientId)) {
+            return geminiClients.authenticate(clientId, clientSecret);
+        }
+        return config.authenticateClient(clientId, clientSecret);
+    }
+
+    /** Revoke any in-memory OAuth authorization codes and tokens for a disabled client. */
+    public void revokeClientTokens(String clientId) {
+        if (clientId == null || clientId.isBlank()) return;
+        codes.entrySet().removeIf(entry -> clientId.equals(entry.getValue().clientId()));
+        accessTokens.entrySet().removeIf(entry -> clientId.equals(entry.getValue().clientId()));
+        refreshTokens.entrySet().removeIf(entry -> clientId.equals(entry.getValue().clientId()));
     }
 
     private TokenResponse issueDatabaseTokens(AuthorizationCode code) {
@@ -320,7 +372,7 @@ public final class McpOAuthService {
 
     private void validateClient(String clientId, String redirectUri, String codeChallenge,
                                 String codeChallengeMethod, String resource) {
-        if (!config.validClientRedirect(clientId, redirectUri)
+        if (!validClientRedirect(clientId, redirectUri)
                 || codeChallenge == null || codeChallenge.isBlank()
                 || !"S256".equalsIgnoreCase(codeChallengeMethod) || !config.validResource(resource)) {
             throw new OAuthException("invalid_request", "OAuth client, redirect URI, resource or PKCE is invalid");
@@ -419,7 +471,7 @@ public final class McpOAuthService {
     }
 
     private TokenResponse response(String access, String refresh, Instant expiry, Set<String> scopes, String clientId) {
-        return new TokenResponse(access, config.isGeminiClient(clientId) ? "bearer" : "Bearer",
+        return new TokenResponse(access, isGeminiClient(clientId) ? "bearer" : "Bearer",
                 Math.max(1, expiry.getEpochSecond() - Instant.now().getEpochSecond()),
                 refresh, String.join(" ", scopes));
     }

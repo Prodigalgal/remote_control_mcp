@@ -49,6 +49,8 @@ public final class AdminController {
     private final McpQuotaService quota;
     private final ArtifactTransferService transfers;
     private final ReleaseManifestService manifests;
+    private final GeminiOAuthClientService geminiOAuth;
+    private final McpOAuthService oauth;
 
     @org.springframework.beans.factory.annotation.Autowired
     public AdminController(CenterTokenConfig tokens, AgentRegistry agents, TaskService tasks,
@@ -61,7 +63,9 @@ public final class AdminController {
                            ObjectProvider<AuditService> auditProvider,
                            ObjectProvider<McpQuotaService> quotaProvider,
                            ObjectProvider<ArtifactTransferService> transferProvider,
-                           ObjectProvider<ReleaseManifestService> manifestProvider) {
+                           ObjectProvider<ReleaseManifestService> manifestProvider,
+                           ObjectProvider<GeminiOAuthClientService> geminiOAuthProvider,
+                           ObjectProvider<McpOAuthService> oauthProvider) {
         this.tokens = tokens;
         this.agents = agents;
         this.tasks = tasks;
@@ -78,13 +82,16 @@ public final class AdminController {
         this.quota = quotaProvider == null ? null : quotaProvider.getIfAvailable();
         this.transfers = transferProvider == null ? null : transferProvider.getIfAvailable();
         this.manifests = manifestProvider == null ? null : manifestProvider.getIfAvailable();
+        this.geminiOAuth = geminiOAuthProvider == null ? null : geminiOAuthProvider.getIfAvailable();
+        this.oauth = oauthProvider == null ? null : oauthProvider.getIfAvailable();
     }
 
     /** Construction overload used by focused controller tests. */
     AdminController(CenterTokenConfig tokens, AgentRegistry agents, TaskService tasks,
                     EnrollmentTokenService enrollments, UpgradeService upgrades,
                     AgentConfigurationService configurations, CenterAsyncExecutor async) {
-        this(tokens, agents, tasks, null, null, enrollments, upgrades, configurations, async, null, null, null, null, null, null, null);
+        this(tokens, agents, tasks, null, null, enrollments, upgrades, configurations, async,
+                null, null, null, null, null, null, null, null, null);
     }
 
     /**
@@ -487,6 +494,95 @@ public final class AdminController {
         });
     }
 
+    /** Read current Gemini pre-registered OAuth client status without exposing any secret. */
+    @GetMapping("/oauth/gemini")
+    public CompletableFuture<ResponseEntity<?>> geminiOAuthStatus(
+            @RequestHeader(value = "Authorization", required = false) String authorization) {
+        return execute(() -> {
+            authenticate(authorization);
+            if (geminiOAuth == null) throw new IllegalStateException("Gemini OAuth client service is unavailable");
+            return noStore(geminiOAuthPayload(geminiOAuth.status(), null, false, false));
+        });
+    }
+
+    /** Create or update the Console-managed Gemini OAuth client; plaintext secret is returned only when created or rotated. */
+    @PostMapping("/oauth/gemini")
+    public CompletableFuture<ResponseEntity<?>> configureGeminiOAuth(
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @RequestBody(required = false) ConfigureGeminiOAuthRequest request) {
+        return execute(() -> {
+            authenticate(authorization);
+            if (geminiOAuth == null) throw new IllegalStateException("Gemini OAuth client service is unavailable");
+            var body = request == null ? new ConfigureGeminiOAuthRequest(java.util.List.of(), false) : request;
+            var rotateSecret = Boolean.TRUE.equals(body.rotateSecret());
+            var result = geminiOAuth.configure(body.redirectUris(), rotateSecret);
+            signalChange();
+            if (audit != null) {
+                audit.record("oauth.gemini.configure", "admin", null, null, "medium", "accepted",
+                        "client_id=" + result.status().clientId()
+                                + ",redirect_count=" + result.status().redirectUris().size()
+                                + ",created=" + result.created()
+                                + ",secret_rotated=" + result.secretRotated());
+            }
+            var payload = geminiOAuthPayload(result.status(), result.clientSecret(), result.created(), result.secretRotated());
+            var status = result.created() ? HttpStatus.CREATED : HttpStatus.OK;
+            return ResponseEntity.status(status).header("Cache-Control", "no-store").body(payload);
+        });
+    }
+
+    /** Disable the Console-managed Gemini OAuth client and revoke active Gemini OAuth tokens. */
+    @DeleteMapping("/oauth/gemini")
+    public CompletableFuture<ResponseEntity<?>> disableGeminiOAuth(
+            @RequestHeader(value = "Authorization", required = false) String authorization) {
+        return execute(() -> {
+            authenticate(authorization);
+            if (geminiOAuth == null) throw new IllegalStateException("Gemini OAuth client service is unavailable");
+            var disabledClientId = geminiOAuth.disable();
+            if (disabledClientId.isPresent()) {
+                if (oauth != null) oauth.revokeClientTokens(disabledClientId.get());
+                signalChange();
+            }
+            if (audit != null) {
+                audit.record("oauth.gemini.disable", "admin", null, null, "medium",
+                        disabledClientId.isPresent() ? "accepted" : "not_found",
+                        "client_id_present=" + disabledClientId.isPresent());
+            }
+            var payload = geminiOAuthPayload(geminiOAuth.status(), null, false, false);
+            payload.put("disabled", disabledClientId.isPresent());
+            return noStore(payload);
+        });
+    }
+
+    private static Map<String, Object> geminiOAuthPayload(GeminiOAuthClientService.StatusView status,
+                                                          String plaintextSecret,
+                                                          boolean created,
+                                                          boolean secretRotated) {
+        var result = new LinkedHashMap<String, Object>();
+        result.put("oauth_enabled", status.oauthEnabled());
+        result.put("configured", status.configured());
+        result.put("source", status.source());
+        result.put("console_configured", status.consoleConfigured());
+        result.put("env_configured", status.envConfigured());
+        result.put("client_id", status.clientId());
+        result.put("secret_hint", status.secretHint());
+        result.put("redirect_uris", status.redirectUris());
+        result.put("created_at", status.createdAt() == null ? "" : status.createdAt().toString());
+        result.put("updated_at", status.updatedAt() == null ? "" : status.updatedAt().toString());
+        result.put("env_client_id", status.envClientId());
+        result.put("env_redirect_uris", status.envRedirectUris());
+        result.put("issuer", status.issuer());
+        result.put("mcp_url", status.mcpUrl());
+        result.put("authorize_url", status.authorizeUrl());
+        result.put("token_url", status.tokenUrl());
+        result.put("scopes", status.scopes());
+        if (plaintextSecret != null && !plaintextSecret.isEmpty()) {
+            result.put("client_secret", plaintextSecret);
+            result.put("created", created);
+            result.put("secret_rotated", secretRotated);
+        }
+        return result;
+    }
+
     /** Bounded execution-session projection for recovery and support tooling. */
     @GetMapping("/execution-sessions")
     public CompletableFuture<ResponseEntity<?>> executionSessions(
@@ -732,5 +828,10 @@ public final class AdminController {
     public record SessionCloseRequest(
             @JsonProperty("principal_id") String principalId,
             @JsonProperty("session_id") String sessionId) {
+    }
+
+    public record ConfigureGeminiOAuthRequest(
+            @JsonProperty("redirect_uris") java.util.List<String> redirectUris,
+            @JsonProperty("rotate_secret") Boolean rotateSecret) {
     }
 }

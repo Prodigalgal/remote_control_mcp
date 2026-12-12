@@ -70,7 +70,7 @@ public final class McpOAuthController {
         body.put("response_types_supported", List.of("code"));
         body.put("grant_types_supported", List.of("authorization_code", "refresh_token"));
         body.put("client_id_metadata_document_supported", true);
-        body.put("token_endpoint_auth_methods_supported", config.geminiConfigured()
+        body.put("token_endpoint_auth_methods_supported", oauth.geminiConfigured()
                 ? List.of("none", "client_secret_basic", "client_secret_post") : List.of("none"));
         body.put("code_challenge_methods_supported", List.of("S256"));
         body.put("scopes_supported", metadataScopes());
@@ -149,8 +149,8 @@ public final class McpOAuthController {
             @RequestParam(name = "resource", required = false) String resource) {
         if (!oauth.isEnabledAndConfigured()) return errorJson("temporarily_unavailable", "OAuth 未启用", HttpStatus.SERVICE_UNAVAILABLE);
         var credentials = clientCredentials(client_id, client_secret, authorization);
-        if (credentials == null || !config.authenticateClient(credentials.clientId(), credentials.secret())
-                || (authorization != null && !config.isGeminiClient(credentials.clientId()))) {
+        if (credentials == null || !oauth.authenticateClient(credentials.clientId(), credentials.secret())
+                || (authorization != null && !oauth.isGeminiClient(credentials.clientId()))) {
             var response = ResponseEntity.status(authorization == null ? HttpStatus.BAD_REQUEST : HttpStatus.UNAUTHORIZED)
                     .cacheControl(CacheControl.noStore()).contentType(MediaType.APPLICATION_JSON);
             if (authorization != null) response.header(HttpHeaders.WWW_AUTHENTICATE, "Basic realm=\"oauth/token\"");
@@ -176,7 +176,7 @@ public final class McpOAuthController {
     private ResponseEntity<?> validateAuthorizeRequest(String clientId, String redirectUri,
                                                               String responseType, String codeChallenge,
                                                               String codeChallengeMethod, String resource, String state) {
-        if (!config.validClientRedirect(clientId, redirectUri)) {
+        if (!oauth.validClientRedirect(clientId, redirectUri)) {
             return html(HttpStatus.BAD_REQUEST, errorPage("OAuth 请求无效", "client_id 或 redirect_uri 不在允许范围内。"));
         }
         if (!"code".equals(responseType) || codeChallenge == null || codeChallenge.isBlank()
@@ -187,7 +187,7 @@ public final class McpOAuthController {
     }
 
     private ResponseEntity<?> redirectOrError(String redirectUri, String state, String error, String description) {
-        if (config.validRedirectUri(redirectUri)) {
+        if (oauth.validRedirectUri(redirectUri)) {
             return ResponseEntity.status(HttpStatus.FOUND)
                     .header(HttpHeaders.LOCATION, callback(redirectUri, state,
                             Map.of("error", error, "error_description", description, "iss", config.issuer())))
@@ -267,7 +267,7 @@ public final class McpOAuthController {
         var callbackUri = URI.create(redirectUri);
         var callbackOrigin = callbackUri.getScheme() + "://" + callbackUri.getHost()
                 + (callbackUri.getPort() < 0 ? "" : ":" + callbackUri.getPort());
-        var clientName = config.isGeminiClient(clientId) ? "Google" : "ChatGPT";
+        var clientName = oauth.isGeminiClient(clientId) ? "Google" : "ChatGPT";
         return "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>连接 Remote Control MCP</title>"
                 + "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; form-action 'self' "
                 + htmlEscape(callbackOrigin) + "; base-uri 'none'\">"

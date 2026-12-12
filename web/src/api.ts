@@ -793,6 +793,84 @@ export async function revokeMcpToken(token: string, tokenId: string): Promise<vo
   await request(`/api/v1/admin/mcp-tokens/${encodeURIComponent(tokenId)}/revoke`, token, { method: 'POST' })
 }
 
+export type GeminiOAuthConfig = {
+  oauthEnabled: boolean
+  configured: boolean
+  source: 'console' | 'env' | 'none'
+  consoleConfigured: boolean
+  envConfigured: boolean
+  clientId: string
+  secretHint: string
+  redirectUris: string[]
+  createdAt?: string
+  updatedAt?: string
+  envClientId: string
+  envRedirectUris: string[]
+  issuer: string
+  mcpUrl: string
+  authorizeUrl: string
+  tokenUrl: string
+  scopes: string[]
+  clientSecret?: string
+  created?: boolean
+  secretRotated?: boolean
+  disabled?: boolean
+}
+
+function mapGeminiOAuthConfig(body: Record<string, unknown>): GeminiOAuthConfig {
+  const rawSource = String(body.source ?? 'none')
+  const source: 'console' | 'env' | 'none' = rawSource === 'console' || rawSource === 'env' ? rawSource : 'none'
+  return {
+    oauthEnabled: body.oauth_enabled === undefined ? true : Boolean(body.oauth_enabled),
+    configured: Boolean(body.configured),
+    source,
+    consoleConfigured: Boolean(body.console_configured),
+    envConfigured: Boolean(body.env_configured),
+    clientId: String(body.client_id ?? ''),
+    secretHint: String(body.secret_hint ?? ''),
+    redirectUris: Array.isArray(body.redirect_uris) ? body.redirect_uris.map(String) : [],
+    createdAt: body.created_at ? String(body.created_at) : undefined,
+    updatedAt: body.updated_at ? String(body.updated_at) : undefined,
+    envClientId: String(body.env_client_id ?? ''),
+    envRedirectUris: Array.isArray(body.env_redirect_uris) ? body.env_redirect_uris.map(String) : [],
+    issuer: String(body.issuer ?? ''),
+    mcpUrl: String(body.mcp_url ?? ''),
+    authorizeUrl: String(body.authorize_url ?? ''),
+    tokenUrl: String(body.token_url ?? ''),
+    scopes: Array.isArray(body.scopes) && body.scopes.length > 0
+      ? body.scopes.map(String)
+      : ['mcp:read', 'mcp:execute', 'offline_access'],
+    clientSecret: body.client_secret ? String(body.client_secret) : undefined,
+    created: body.created === undefined ? undefined : Boolean(body.created),
+    secretRotated: body.secret_rotated === undefined ? undefined : Boolean(body.secret_rotated),
+    disabled: body.disabled === undefined ? undefined : Boolean(body.disabled),
+  }
+}
+
+export async function getGeminiOAuthConfig(token: string): Promise<GeminiOAuthConfig> {
+  const body = await request<Record<string, unknown>>('/api/v1/admin/oauth/gemini', token)
+  return mapGeminiOAuthConfig(body)
+}
+
+export async function configureGeminiOAuth(
+  token: string,
+  payload: { redirect_uris: string[]; rotate_secret?: boolean },
+): Promise<GeminiOAuthConfig> {
+  const body = await request<Record<string, unknown>>('/api/v1/admin/oauth/gemini', token, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+  return mapGeminiOAuthConfig(body)
+}
+
+export async function disableGeminiOAuth(token: string): Promise<GeminiOAuthConfig> {
+  const body = await request<Record<string, unknown>>('/api/v1/admin/oauth/gemini', token, {
+    method: 'DELETE',
+  })
+  return mapGeminiOAuthConfig(body)
+}
+
 function mapSession(item: Record<string, unknown>): ExecutionSession { return { principalId: String(item.principal_id ?? ''), sessionId: String(item.session_id ?? ''), conversationId: String(item.conversation_id ?? ''), machineId: String(item.machine_id ?? ''), status: String(item.status ?? ''), lastSeenAt: item.last_seen_at as string | undefined, expiresAt: item.expires_at as string | undefined, capability: item.capability as string | undefined, laneMode: item.lane_mode as string | undefined } }
 
 export async function listExecutionSessions(token: string, principalId = ''): Promise<ExecutionSession[]> { const suffix = principalId.trim() ? `&principalId=${encodeURIComponent(principalId.trim())}` : ''; const body = await request<{ items?: Array<Record<string, unknown>> }>(`/api/v1/admin/execution-sessions?offset=0&limit=200${suffix}`, token); return (body.items ?? []).map(mapSession) }

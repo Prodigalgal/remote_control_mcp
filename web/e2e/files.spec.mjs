@@ -7,6 +7,16 @@ const entries = Array.from({ length: 55 }, (_, i) => ({ name: `中文${String(i)
 
 async function setup(page) {
   const calls = [], credentials = [], tasks = new Map(), requests = new Map(); let sequence = 0, loseResponse = false
+  let geminiState = {
+    oauth_enabled: true, configured: false, source: 'none', console_configured: false, env_configured: false,
+    client_id: '', secret_hint: '', redirect_uris: [], env_client_id: '', env_redirect_uris: [],
+    issuer: 'https://remote-control-mcp-center.example.com',
+    mcp_url: 'https://remote-control-mcp-center.example.com/mcp',
+    authorize_url: 'https://remote-control-mcp-center.example.com/oauth/authorize',
+    token_url: 'https://remote-control-mcp-center.example.com/oauth/token',
+    scopes: ['mcp:read', 'mcp:execute', 'offline_access'],
+  }
+  let geminiSecretSeq = 0
   const complete = (id, result) => ({ task: { id, machine_id: 'machine-0', kind: 'files', status: 'completed', change_sequence: 2, attempt: 1, output_bytes: 0 }, result })
   await page.route('**/api/v1/**', async route => {
     const request = route.request(), url = new URL(request.url()), path = url.pathname
@@ -14,6 +24,33 @@ async function setup(page) {
     if (path.endsWith('/events')) { await new Promise(resolve => setTimeout(resolve, 1000)); return json({ cursor: 1, changed: false }) }
     if (path === '/api/v1/admin/machines') return json({ items: machines, has_more: false, total: 50 })
     if (path === '/api/v1/admin/releases') return json({ items: [], available: true })
+    if (path === '/api/v1/admin/oauth/gemini') {
+      if (request.method() === 'GET') return json(geminiState)
+      if (request.method() === 'POST') {
+        const body = request.postDataJSON()
+        const redirects = body.redirect_uris?.length ? body.redirect_uris : geminiState.redirect_uris
+        const created = !geminiState.console_configured
+        const rotated = Boolean(body.rotate_secret)
+        const clientId = created ? 'rcm-gemini-fixed123456' : geminiState.client_id
+        let secret = undefined
+        if (created || rotated) {
+          geminiSecretSeq += 1
+          secret = `rcm_gs_test_secret_${geminiSecretSeq}`
+        }
+        geminiState = {
+          ...geminiState,
+          configured: true, source: 'console', console_configured: true,
+          client_id: clientId,
+          secret_hint: `rcm_gs_****000${geminiSecretSeq}`,
+          redirect_uris: redirects,
+        }
+        return json(secret ? { ...geminiState, client_secret: secret, created, secret_rotated: created || rotated } : geminiState, created ? 201 : 200)
+      }
+      if (request.method() === 'DELETE') {
+        geminiState = { ...geminiState, configured: false, source: 'none', console_configured: false, client_id: '', secret_hint: '', redirect_uris: [] }
+        return json({ ...geminiState, disabled: true })
+      }
+    }
     if (path === '/api/v1/admin/mcp-tokens' && request.method() === 'POST') {
       const body = request.postDataJSON(); credentials.push(body)
       return json({ ...body, token_id: 'ui-test-credential', token: 'ui-test-issued' })
@@ -103,4 +140,29 @@ test('credential file-management grants remain separate from transfers across ma
   const grants = Object.values(fixture.credentials[0].machine_permissions)
   expect(grants).toHaveLength(50)
   expect(grants.every(tools => tools.length === 1 && tools[0] === 'files')).toBe(true)
+})
+
+test('Gemini OAuth client can be configured, updated, rotated and disabled from Console', async ({ page }) => {
+  await setup(page)
+  await page.getByRole('button', { name: '连接凭证', exact: true }).click()
+  await page.getByRole('tab', { name: '接入指引' }).click()
+  await page.getByRole('button', { name: 'Gemini 网页端 (免终端配置)' }).click()
+
+  const redirectBox = page.getByLabel(/Google 回调地址/)
+  await redirectBox.fill('https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-d286d82b275a70f8f5282480')
+  await page.getByRole('button', { name: '保存并生成 Client ID / Secret' }).click()
+  await expect(page.getByText('rcm-gemini-fixed123456', { exact: true })).toBeVisible()
+  await expect(page.getByText('rcm_gs_test_secret_1', { exact: true })).toBeVisible()
+
+  await redirectBox.fill('https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-d286d82b275a70f8f5282480\nhttps://oauth-redirect-test.googleusercontent.com/r/app-2')
+  await page.getByRole('button', { name: '更新回调地址' }).click()
+  await expect(page.getByText('rcm-gemini-fixed123456', { exact: true })).toBeVisible()
+
+  page.once('dialog', dialog => dialog.accept())
+  await page.getByRole('button', { name: '轮换 Secret' }).click()
+  await expect(page.getByText('rcm_gs_test_secret_2', { exact: true })).toBeVisible()
+
+  page.once('dialog', dialog => dialog.accept())
+  await page.getByRole('button', { name: '停用', exact: true }).click()
+  await expect(page.getByRole('button', { name: '保存并生成 Client ID / Secret' })).toBeVisible()
 })
