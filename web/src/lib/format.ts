@@ -103,3 +103,113 @@ export function getComponentLabel(component: string): string {
   }
   return map[component] ?? component
 }
+
+export type AuditDomain = 'task' | 'credential' | 'upgrade' | 'config'
+
+export interface AuditBehaviorMeta {
+  domain: AuditDomain
+  category: string
+  tone: StatusTone
+  accentColor: string
+}
+
+/** Classifies audit event behaviors so different operations get distinct visual colors. */
+export function getAuditBehaviorMeta(eventType: string): AuditBehaviorMeta {
+  const type = eventType.toLowerCase()
+
+  if (type.includes('revoke')) {
+    return { domain: 'credential', category: '凭证撤销', tone: 'danger', accentColor: 'var(--accent-rose)' }
+  }
+  if (type.startsWith('mcp-token') || type.startsWith('mcp.token') || type.startsWith('enrollment') || type.startsWith('oauth') || type.startsWith('auth')) {
+    return { domain: 'credential', category: '凭证签发', tone: 'good', accentColor: 'var(--accent-emerald)' }
+  }
+  if (type === 'task.cancel' || type.includes('.cancel')) {
+    return { domain: 'task', category: '任务取消', tone: 'warning', accentColor: 'var(--accent-amber)' }
+  }
+  if (type.includes('artifact') || type.includes('file')) {
+    return { domain: 'task', category: '工件流转', tone: 'cyan', accentColor: 'var(--accent-cyan)' }
+  }
+  if (type.startsWith('task.')) {
+    return { domain: 'task', category: '任务执行', tone: 'info', accentColor: 'var(--accent-primary)' }
+  }
+  if (type.startsWith('upgrade.')) {
+    return { domain: 'upgrade', category: '升级编排', tone: 'purple', accentColor: 'var(--accent-purple)' }
+  }
+  if (type.includes('rollback') || type.includes('gc') || type.includes('purge')) {
+    return { domain: 'config', category: '治理 / 回滚', tone: 'warning', accentColor: 'var(--accent-amber)' }
+  }
+  if (type.startsWith('agent.config') || type.startsWith('config.')) {
+    return { domain: 'config', category: '配置变更', tone: 'cyan', accentColor: 'var(--accent-cyan)' }
+  }
+  return { domain: 'config', category: '系统事件', tone: 'muted', accentColor: 'var(--text-tertiary)' }
+}
+
+/** Maps real Java Center audit outcomes (accepted/completed/running/paused/failed/...) accurately. */
+export function getAuditOutcomeMeta(outcome?: string): { tone: StatusTone; label: string } {
+  const value = (outcome ?? '').trim().toLowerCase()
+  if (!value) return { tone: 'muted', label: '已记录' }
+
+  const positive: Record<string, string> = {
+    accepted: '已接受',
+    completed: '已完成',
+    succeeded: '已成功',
+    success: '成功',
+    allow: '已允许',
+    allowed: '已允许',
+    ok: '正常',
+    verified: '已核验',
+    'already-current': '已是最新',
+    executed: '已执行',
+  }
+  if (value in positive) return { tone: 'good', label: positive[value] }
+
+  const inProgress: Record<string, string> = {
+    running: '运行中',
+    queued: '排队中',
+    dispatching: '派发中',
+    downloading: '下载中',
+    installing: '安装中',
+    verifying: '核验中',
+    offered: '已派发',
+    pending: '待执行',
+    in_progress: '进行中',
+    started: '已启动',
+  }
+  if (value in inProgress) return { tone: 'info', label: inProgress[value] }
+
+  const warning: Record<string, string> = {
+    paused: '已暂停',
+    retrying: '重试中',
+    deferred: '待补更',
+    cancel_requested: '取消中',
+    canceled: '已取消',
+    cancelled: '已取消',
+    not_found: '未找到',
+    skipped: '已跳过',
+    partial: '部分完成',
+  }
+  if (value in warning) return { tone: 'warning', label: warning[value] }
+
+  const failure: Record<string, string> = {
+    failed: '失败',
+    error: '错误',
+    denied: '已拒绝',
+    rejected: '已驳回',
+    forbidden: '无权限',
+    unauthorized: '未授权',
+    expired: '已过期',
+    revoked: '已撤销',
+  }
+  if (value in failure) return { tone: 'danger', label: failure[value] }
+
+  return { tone: 'muted', label: outcome ?? value }
+}
+
+export function getAuditRiskMeta(risk?: string): { tone: StatusTone; label: string } {
+  const value = (risk ?? '').trim().toLowerCase()
+  if (value === 'critical') return { tone: 'danger', label: '严重' }
+  if (value === 'high') return { tone: 'danger', label: '高危' }
+  if (value === 'medium') return { tone: 'warning', label: '中危' }
+  if (value === 'low') return { tone: 'cyan', label: '低危' }
+  return { tone: 'muted', label: risk || '常规' }
+}

@@ -8,7 +8,13 @@ import { GlassDialog } from '../components/GlassDialog'
 import { useToast } from '../components/ToastProvider'
 import { listAuditPage, purgeAudit, type AuditEvent, type Machine } from '../api'
 import { usePagedTail, usePagination } from '../utils'
-import { formatDateTime } from '../lib/format'
+import {
+  formatDateTime,
+  getAuditBehaviorMeta,
+  getAuditOutcomeMeta,
+  getAuditRiskMeta,
+  type AuditDomain,
+} from '../lib/format'
 
 interface AuditViewProps {
   rows: AuditEvent[] | null
@@ -24,24 +30,36 @@ export function AuditView({ rows, machines, token, onRefresh, query }: AuditView
   const [purging, setPurging] = useState(false)
   const [purgeOpen, setPurgeOpen] = useState(false)
   const [purgeDays, setPurgeDays] = useState('30')
-  const [riskFilter, setRiskFilter] = useState<'all' | 'high'>('all')
+  const [riskFilter, setRiskFilter] = useState<'all' | 'high' | 'medium'>('all')
+  const [domainFilter, setDomainFilter] = useState<'all' | AuditDomain>('all')
   const [selectedId, setSelectedId] = useState('')
 
   const machineNames = useMemo(() => Object.fromEntries(machines.map((m) => [m.id, m.name])), [machines])
   const auditEvents = paged.rows ?? []
 
   const filtered = useMemo(() => auditEvents
-    .filter((item) => riskFilter === 'all' || item.risk === 'high' || item.risk === 'critical')
+    .filter((item) => {
+      if (riskFilter === 'high') return item.risk === 'high' || item.risk === 'critical'
+      if (riskFilter === 'medium') return item.risk === 'medium'
+      return true
+    })
+    .filter((item) => {
+      if (domainFilter === 'all') return true
+      return getAuditBehaviorMeta(item.eventType).domain === domainFilter
+    })
     .filter((item) => {
       if (!query.trim()) return true
       const q = query.toLowerCase()
+      const behavior = getAuditBehaviorMeta(item.eventType)
       return (
         item.eventType.toLowerCase().includes(q) ||
+        behavior.category.toLowerCase().includes(q) ||
         item.actor.toLowerCase().includes(q) ||
+        (item.outcome && item.outcome.toLowerCase().includes(q)) ||
         (item.detail && item.detail.toLowerCase().includes(q)) ||
         (item.agentId && item.agentId.toLowerCase().includes(q))
       )
-    }), [auditEvents, riskFilter, query])
+    }), [auditEvents, riskFilter, domainFilter, query])
 
   const pagination = usePagination(filtered, { defaultPageSize: 15 })
 
@@ -79,7 +97,7 @@ export function AuditView({ rows, machines, token, onRefresh, query }: AuditView
 
   return (
     <div className="workspace view-enter">
-      {/* Compact Toolbar */}
+      {/* Compact Toolbar with Risk & Behavior Domain Filters */}
       <div className="view-toolbar glass-shell">
         <div className="view-toolbar-group">
           <div className="segmented-group" role="tablist" aria-label="风险级别筛选">
@@ -100,11 +118,34 @@ export function AuditView({ rows, machines, token, onRefresh, query }: AuditView
               className={`segmented-btn ${riskFilter === 'high' ? 'active' : ''}`}
               onClick={() => setRiskFilter('high')}
             >
-              <span style={{ color: 'var(--accent-rose)' }}>高危事件</span>
+              <span style={{ color: 'var(--accent-rose)' }}>高危</span>
               <b>{auditEvents.filter((e) => e.risk === 'high' || e.risk === 'critical').length}</b>
             </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={riskFilter === 'medium'}
+              className={`segmented-btn ${riskFilter === 'medium' ? 'active' : ''}`}
+              onClick={() => setRiskFilter('medium')}
+            >
+              <span style={{ color: 'var(--accent-amber)' }}>中危</span>
+              <b>{auditEvents.filter((e) => e.risk === 'medium').length}</b>
+            </button>
           </div>
-          <span className="pane-subtitle">记录每一次管理操作、授权变更与特权执行，点击行可在右侧检查完整载荷</span>
+
+          <select
+            className="form-select"
+            aria-label="按行为类别筛选"
+            value={domainFilter}
+            onChange={(event) => setDomainFilter(event.target.value as 'all' | AuditDomain)}
+            style={{ width: 136, minHeight: 30, padding: '3px 26px 3px 10px', fontSize: 12 }}
+          >
+            <option value="all">全部行为</option>
+            <option value="task">任务与工件</option>
+            <option value="credential">凭证与授权</option>
+            <option value="upgrade">升级编排</option>
+            <option value="config">配置与治理</option>
+          </select>
         </div>
 
         <button
@@ -120,13 +161,13 @@ export function AuditView({ rows, machines, token, onRefresh, query }: AuditView
 
       {/* Master-Detail Split */}
       <div className="split-grid master-right">
-        {/* Left: Audit Stream Table */}
+        {/* Left: Color-Coded Audit Stream Table */}
         <section className="glass-pane" aria-label="安全审计事件列表">
           <div className="pane-scroll">
             <table className="data-table">
               <thead>
                 <tr>
-                  <th>事件类型</th>
+                  <th>行为分类与事件</th>
                   <th>操作者</th>
                   <th>目标节点</th>
                   <th>风险</th>
@@ -137,8 +178,9 @@ export function AuditView({ rows, machines, token, onRefresh, query }: AuditView
               <tbody>
                 {pagination.pagedItems.length > 0 ? (
                   pagination.pagedItems.map((item) => {
-                    const isHighRisk = item.risk === 'high' || item.risk === 'critical'
-                    const isSuccess = item.outcome === 'success' || item.outcome === 'allow'
+                    const behavior = getAuditBehaviorMeta(item.eventType)
+                    const risk = getAuditRiskMeta(item.risk)
+                    const outcome = getAuditOutcomeMeta(item.outcome)
                     const isSelected = item.id === selectedEvent?.id
                     return (
                       <tr
@@ -154,7 +196,17 @@ export function AuditView({ rows, machines, token, onRefresh, query }: AuditView
                             aria-current={isSelected ? 'true' : undefined}
                             onClick={() => setSelectedId(item.id)}
                           >
-                            <strong style={{ color: 'var(--text-primary)', fontSize: 12.5 }}>{item.eventType}</strong>
+                            <span className="audit-event-cell">
+                              <span
+                                className="audit-category-dot"
+                                aria-hidden="true"
+                                style={{ color: behavior.accentColor }}
+                              />
+                              <StatusBadge label={behavior.category} tone={behavior.tone} />
+                              <strong className="font-mono" style={{ color: 'var(--text-primary)', fontSize: 12 }}>
+                                {item.eventType}
+                              </strong>
+                            </span>
                           </button>
                         </td>
                         <td><span className="font-mono">{item.actor}</span></td>
@@ -164,10 +216,10 @@ export function AuditView({ rows, machines, token, onRefresh, query }: AuditView
                           </span>
                         </td>
                         <td>
-                          <StatusBadge label={item.risk || 'low'} tone={isHighRisk ? 'danger' : 'muted'} />
+                          <StatusBadge label={risk.label} tone={risk.tone} />
                         </td>
                         <td>
-                          <StatusBadge label={item.outcome || 'executed'} tone={isSuccess ? 'good' : 'danger'} />
+                          <StatusBadge label={outcome.label} tone={outcome.tone} />
                         </td>
                         <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
                           <span className="font-mono tabular" style={{ fontSize: 11 }}>{formatDateTime(item.createdAt)}</span>
@@ -219,56 +271,65 @@ export function AuditView({ rows, machines, token, onRefresh, query }: AuditView
             {selectedEvent && <CopyButton text={selectedEvent.detail || selectedEvent.id} label="复制" size="sm" />}
           </header>
 
-          {selectedEvent ? (
-            <div className="pane-scroll pane-body" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-              <div className="kv-grid">
-                <div className="kv-cell" style={{ gridColumn: '1 / -1' }}>
-                  <div className="kv-label">事件类型</div>
-                  <div className="kv-value">{selectedEvent.eventType}</div>
-                </div>
-                <div className="kv-cell">
-                  <div className="kv-label">操作者 (Actor)</div>
-                  <div className="kv-value font-mono" style={{ fontSize: 11.5 }}>{selectedEvent.actor}</div>
-                </div>
-                <div className="kv-cell">
-                  <div className="kv-label">风险与结果</div>
-                  <div style={{ display: 'flex', gap: 5, marginTop: 2 }}>
-                    <StatusBadge
-                      label={selectedEvent.risk || 'low'}
-                      tone={selectedEvent.risk === 'high' || selectedEvent.risk === 'critical' ? 'danger' : 'muted'}
-                    />
-                    <StatusBadge
-                      label={selectedEvent.outcome || 'executed'}
-                      tone={selectedEvent.outcome === 'success' || selectedEvent.outcome === 'allow' ? 'good' : 'danger'}
-                    />
-                  </div>
-                </div>
-                <div className="kv-cell">
-                  <div className="kv-label">目标节点</div>
-                  <div className="kv-value font-mono" style={{ fontSize: 11.5 }}>
-                    {selectedEvent.agentId ? (machineNames[selectedEvent.agentId] ?? selectedEvent.agentId) : '—'}
-                  </div>
-                </div>
-                <div className="kv-cell">
-                  <div className="kv-label">时间戳</div>
-                  <div className="kv-value tabular font-mono" style={{ fontSize: 11 }}>{formatDateTime(selectedEvent.createdAt)}</div>
-                </div>
-                {selectedEvent.taskId && (
+          {selectedEvent ? (() => {
+            const behavior = getAuditBehaviorMeta(selectedEvent.eventType)
+            const risk = getAuditRiskMeta(selectedEvent.risk)
+            const outcome = getAuditOutcomeMeta(selectedEvent.outcome)
+            return (
+              <div className="pane-scroll pane-body" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                <div className="kv-grid">
                   <div className="kv-cell" style={{ gridColumn: '1 / -1' }}>
-                    <div className="kv-label">关联任务 ID</div>
-                    <div className="kv-value font-mono" style={{ fontSize: 11.5 }}>{selectedEvent.taskId}</div>
+                    <div className="kv-label">事件行为</div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 7, marginTop: 4, flexWrap: 'wrap' }}>
+                      <StatusBadge label={behavior.category} tone={behavior.tone} />
+                      <span className="font-mono" style={{ color: 'var(--text-primary)', fontWeight: 600 }}>
+                        {selectedEvent.eventType}
+                      </span>
+                    </div>
                   </div>
-                )}
-              </div>
 
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 6, flex: 1, minHeight: 0 }}>
-                <div className="kv-label">事件载荷 (Payload)</div>
-                <pre className="code-surface" style={{ flex: 1, minHeight: 140 }}>
-                  {formatPayload(selectedEvent.detail)}
-                </pre>
+                  <div className="kv-cell">
+                    <div className="kv-label">操作者 (Actor)</div>
+                    <div className="kv-value font-mono" style={{ fontSize: 11.5 }}>{selectedEvent.actor}</div>
+                  </div>
+                  <div className="kv-cell">
+                    <div className="kv-label">风险与结果</div>
+                    <div style={{ display: 'flex', gap: 5, marginTop: 3, flexWrap: 'wrap' }}>
+                      <StatusBadge label={risk.label} tone={risk.tone} />
+                      <StatusBadge label={outcome.label} tone={outcome.tone} />
+                    </div>
+                  </div>
+                  <div className="kv-cell">
+                    <div className="kv-label">目标节点</div>
+                    <div className="kv-value font-mono" style={{ fontSize: 11.5 }}>
+                      {selectedEvent.agentId ? (machineNames[selectedEvent.agentId] ?? selectedEvent.agentId) : '—'}
+                    </div>
+                  </div>
+                  <div className="kv-cell">
+                    <div className="kv-label">原始结果值</div>
+                    <div className="kv-value font-mono" style={{ fontSize: 11.5 }}>{selectedEvent.outcome || '—'}</div>
+                  </div>
+                  <div className="kv-cell" style={{ gridColumn: '1 / -1' }}>
+                    <div className="kv-label">时间戳</div>
+                    <div className="kv-value tabular font-mono" style={{ fontSize: 11.5 }}>{formatDateTime(selectedEvent.createdAt)}</div>
+                  </div>
+                  {selectedEvent.taskId && (
+                    <div className="kv-cell" style={{ gridColumn: '1 / -1' }}>
+                      <div className="kv-label">关联任务 ID</div>
+                      <div className="kv-value font-mono" style={{ fontSize: 11.5 }}>{selectedEvent.taskId}</div>
+                    </div>
+                  )}
+                </div>
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6, flex: 1, minHeight: 0 }}>
+                  <div className="kv-label">事件载荷 (Payload)</div>
+                  <pre className="code-surface" style={{ flex: 1, minHeight: 140 }}>
+                    {formatPayload(selectedEvent.detail)}
+                  </pre>
+                </div>
               </div>
-            </div>
-          ) : (
+            )
+          })() : (
             <EmptyState title="未选中审计事件" description="在左侧列表中点击任意事件即可查看完整上下文与 Payload" />
           )}
         </aside>

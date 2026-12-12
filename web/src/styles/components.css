@@ -11,16 +11,17 @@
 }
 
 .auth-card {
-  width: min(100%, 430px);
+  width: min(100%, 436px);
   padding: 32px;
   border-radius: var(--radius-2xl);
   background: var(--glass-dialog-bg);
   backdrop-filter: var(--glass-blur-lg);
   -webkit-backdrop-filter: var(--glass-blur-lg);
-  border: 1px solid var(--glass-border);
+  border: 0;
   box-shadow: var(--shadow-glass-lg);
   position: relative;
   overflow: hidden;
+  isolation: isolate;
 }
 
 .auth-card::before {
@@ -30,6 +31,21 @@
   border-radius: inherit;
   background: var(--glass-sheen);
   pointer-events: none;
+  z-index: 0;
+}
+
+.auth-card::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1px;
+  background: var(--glass-rim-gradient);
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  pointer-events: none;
+  z-index: 3;
 }
 
 .auth-card > * {
@@ -189,14 +205,14 @@
   box-shadow: 0 0 10px var(--accent-amber-soft);
 }
 
-/* ---- Compact KPI Metric Cards ---- */
+/* ---- Compact KPI Metric Cards (HyperOS Ambient Glow Tile) ---- */
 .metric-card {
-  padding: 12px 14px;
+  padding: 13px 15px;
   border-radius: var(--radius-lg);
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: 6px;
+  gap: 8px;
   cursor: default;
 }
 
@@ -207,8 +223,21 @@
 }
 
 .metric-card.clickable:hover {
-  transform: translateY(-1px);
-  border-color: var(--glass-border-strong);
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-glass-md);
+}
+
+.metric-card.blue {
+  background: radial-gradient(120% 110% at 100% 0%, rgba(45, 156, 255, 0.20) 0%, transparent 62%), var(--glass-shell-bg);
+}
+.metric-card.emerald {
+  background: radial-gradient(120% 110% at 100% 0%, rgba(52, 224, 122, 0.18) 0%, transparent 62%), var(--glass-shell-bg);
+}
+.metric-card.amber {
+  background: radial-gradient(120% 110% at 100% 0%, rgba(255, 179, 64, 0.20) 0%, transparent 62%), var(--glass-shell-bg);
+}
+.metric-card.purple {
+  background: radial-gradient(120% 110% at 100% 0%, rgba(197, 123, 255, 0.20) 0%, transparent 62%), var(--glass-shell-bg);
 }
 
 .metric-card-top {
@@ -225,12 +254,13 @@
 }
 
 .metric-icon-box {
-  width: 28px;
-  height: 28px;
-  border-radius: 9px;
+  width: 30px;
+  height: 30px;
+  border-radius: 10px;
   display: grid;
   place-items: center;
   border: 1px solid var(--glass-border-subtle);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35);
 }
 
 .metric-card.blue .metric-icon-box { background: var(--accent-primary-soft); color: var(--accent-primary); border-color: var(--accent-primary-border); }
@@ -294,14 +324,15 @@
 }
 
 .btn-primary {
-  background: linear-gradient(180deg, var(--accent-primary-hover) 0%, var(--accent-primary) 100%);
+  background: linear-gradient(180deg, rgba(64, 170, 255, 0.96) 0%, rgba(10, 122, 255, 0.95) 100%);
   color: var(--text-on-accent);
-  border-color: rgba(255, 255, 255, 0.24);
+  border-color: rgba(255, 255, 255, 0.34);
   box-shadow: var(--shadow-accent-btn);
 }
 
 .btn-primary:hover:not(:disabled) {
-  filter: brightness(1.06);
+  filter: brightness(1.07);
+  transform: translateY(-0.5px);
 }
 
 .btn-secondary {
@@ -309,6 +340,8 @@
   color: var(--text-primary);
   border-color: var(--glass-border);
   box-shadow: var(--shadow-glass-sm);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
 }
 
 .btn-secondary:hover:not(:disabled) {
@@ -689,6 +722,18 @@
   border-color: var(--accent-primary-border);
 }
 
+.status-pill.cyan {
+  color: var(--accent-cyan);
+  background: var(--accent-cyan-soft);
+  border-color: var(--accent-cyan-border);
+}
+
+.status-pill.purple {
+  color: var(--accent-purple);
+  background: var(--accent-purple-soft);
+  border-color: var(--accent-purple-border);
+}
+
 .status-pill.muted,
 .status-pill.offline,
 .status-pill.queued {
@@ -744,7 +789,7 @@
   border-color: var(--accent-primary-border);
 }
 
-/* ---- Inspector Key-Value Grid ---- */
+/* ---- Inspector Key-Value Grid (Soft Translucent Tiles) ---- */
 .kv-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -752,11 +797,80 @@
 }
 
 .kv-cell {
-  padding: 8px 10px;
+  padding: 9px 11px;
   border-radius: var(--radius-sm);
   background: var(--glass-control-bg);
   border: 1px solid var(--glass-border-subtle);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
   min-width: 0;
+}
+
+/* ---- Connection Guide Step Cards ---- */
+.guide-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.guide-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: var(--radius-sm);
+  background: var(--glass-control-bg);
+  border: 1px solid var(--glass-border-subtle);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.guide-step-num {
+  width: 20px;
+  height: 20px;
+  flex: 0 0 20px;
+  border-radius: var(--radius-pill);
+  display: grid;
+  place-items: center;
+  background: var(--accent-primary-soft);
+  border: 1px solid var(--accent-primary-border);
+  color: var(--accent-primary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  margin-top: 1px;
+}
+
+.guide-step strong {
+  color: var(--text-primary);
+}
+
+.guide-snippet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 5px;
+}
+
+/* ---- Audit Event Category Dot & Badge ---- */
+.audit-event-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.audit-category-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  box-shadow: 0 0 8px currentColor;
+  background: currentColor;
 }
 
 .kv-label {
@@ -992,12 +1106,12 @@
 }
 
 table.permission-matrix {
-  min-width: 680px;
+  min-width: 590px;
 }
 
 table.permission-matrix th,
 table.permission-matrix td {
-  padding: 7px 8px;
+  padding: 7px 6px;
   text-align: center;
 }
 
@@ -1006,7 +1120,7 @@ table.permission-matrix td:first-child {
   position: sticky;
   left: 0;
   z-index: 2;
-  width: 210px;
+  width: 168px;
   text-align: left;
   background: var(--glass-table-head-bg);
 }
@@ -1053,7 +1167,7 @@ table.permission-matrix tbody tr[data-selected='true'] td:first-child {
 
 .permission-machine strong {
   display: block;
-  max-width: 170px;
+  max-width: 130px;
   overflow-wrap: anywhere;
   color: var(--text-primary);
   font-size: 12.5px;
