@@ -9,6 +9,7 @@ import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.logging.Logger;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -31,6 +32,13 @@ import org.springframework.web.bind.annotation.RestController;
  */
 @RestController
 public final class McpOAuthController {
+    private static final Logger LOG = Logger.getLogger(McpOAuthController.class.getName());
+    // Google's OAuth redirector bounces through additional Google origins (such
+    // as gemini.google.com and accounts.google.com). Chromium enforces the
+    // originating form's form-action CSP on every redirect hop after POST.
+    private static final String GOOGLE_FORM_REDIRECT_ORIGINS =
+            "https://google.com https://*.google.com https://*.googleusercontent.com https://*.google.dev";
+
     private final CenterOAuthConfig config;
     private final McpOAuthService oauth;
 
@@ -116,7 +124,8 @@ public final class McpOAuthController {
                 code_challenge, code_challenge_method, resource, state);
         if (validation != null) return validation;
         if (rcm_token == null || rcm_token.isBlank()) {
-            return html(HttpStatus.BAD_REQUEST, errorPage("需要 RCM Token", "请输入当前成员使用的 RCM Token。"));
+            return html(HttpStatus.BAD_REQUEST, form(client_id, redirect_uri, response_type, scope, state,
+                    code_challenge, code_challenge_method, resource, "请输入 Console 签发的 RCM 连接凭证。"));
         }
         try {
             var issued = oauth.issueAuthorizationCode(client_id, redirect_uri, code_challenge,
@@ -127,10 +136,17 @@ public final class McpOAuthController {
                     .cacheControl(CacheControl.noStore())
                     .build();
         } catch (McpOAuthService.OAuthException exception) {
+            LOG.warning("OAuth authorize rejected: error=" + exception.error()
+                    + " client_id=" + safeLogValue(client_id));
             return redirectOrError(redirect_uri, state, exception.error(), safeMessage(exception));
         } catch (SecurityException exception) {
-            return redirectOrError(redirect_uri, state, "access_denied", "RCM Token 无效或已过期");
+            LOG.warning("OAuth authorize rejected bootstrap token: client_id=" + safeLogValue(client_id));
+            return html(HttpStatus.UNAUTHORIZED, form(client_id, redirect_uri, response_type, scope, state,
+                    code_challenge, code_challenge_method, resource,
+                    "RCM 连接凭证无效、已撤销或已过期。请确认粘贴的是 Console 签发的连接凭证（而非 Admin Token 或 Gemini Client Secret）。"));
         } catch (RuntimeException exception) {
+            LOG.warning("OAuth authorize failed: type=" + exception.getClass().getSimpleName()
+                    + " client_id=" + safeLogValue(client_id));
             return redirectOrError(redirect_uri, state, "server_error", "授权服务暂时不可用");
         }
     }
@@ -151,6 +167,8 @@ public final class McpOAuthController {
         var credentials = clientCredentials(client_id, client_secret, authorization);
         if (credentials == null || !oauth.authenticateClient(credentials.clientId(), credentials.secret())
                 || (authorization != null && !oauth.isGeminiClient(credentials.clientId()))) {
+            LOG.warning("OAuth token client authentication failed: grant_type=" + safeLogValue(grant_type)
+                    + " client_id=" + safeLogValue(credentials == null ? client_id : credentials.clientId()));
             var response = ResponseEntity.status(authorization == null ? HttpStatus.BAD_REQUEST : HttpStatus.UNAUTHORIZED)
                     .cacheControl(CacheControl.noStore()).contentType(MediaType.APPLICATION_JSON);
             if (authorization != null) response.header(HttpHeaders.WWW_AUTHENTICATE, "Basic realm=\"oauth/token\"");
@@ -167,8 +185,14 @@ public final class McpOAuthController {
             }
             return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(response);
         } catch (McpOAuthService.OAuthException exception) {
+            LOG.warning("OAuth token rejected: error=" + exception.error()
+                    + " grant_type=" + safeLogValue(grant_type)
+                    + " client_id=" + safeLogValue(credentials.clientId()));
             return errorJson(exception.error(), safeMessage(exception), HttpStatus.BAD_REQUEST);
         } catch (RuntimeException exception) {
+            LOG.warning("OAuth token failed: type=" + exception.getClass().getSimpleName()
+                    + " grant_type=" + safeLogValue(grant_type)
+                    + " client_id=" + safeLogValue(credentials.clientId()));
             return errorJson("invalid_grant", "授权请求无效", HttpStatus.BAD_REQUEST);
         }
     }
@@ -248,6 +272,12 @@ public final class McpOAuthController {
 
     private String form(String clientId, String redirectUri, String responseType, String scope,
                        String state, String codeChallenge, String codeChallengeMethod, String resource) {
+        return form(clientId, redirectUri, responseType, scope, state, codeChallenge, codeChallengeMethod, resource, null);
+    }
+
+    private String form(String clientId, String redirectUri, String responseType, String scope,
+                       String state, String codeChallenge, String codeChallengeMethod, String resource,
+                       String errorMessage) {
         var fields = new LinkedHashMap<String, String>();
         fields.put("client_id", clientId);
         fields.put("redirect_uri", redirectUri);
@@ -261,18 +291,29 @@ public final class McpOAuthController {
         fields.forEach((key, value) -> hidden.append("<input type=\"hidden\" name=\"")
                 .append(htmlEscape(key)).append("\" value=\"")
                 .append(htmlEscape(value)).append("\">"));
-        // Chromium checks form-action across the POST's redirect as well.
-        // Validation has already allowed this callback; use only its origin,
-        // so callback paths and query parameters cannot alter the policy.
+        // Chromium checks form-action across every hop of the POST redirect chain.
+        // Validation has already allowed this callback; use only its origin so
+        // callback paths and query parameters cannot alter the policy, and allow
+        // Google's downstream callback origins for Gemini OAuth clients.
         var callbackUri = URI.create(redirectUri);
         var callbackOrigin = callbackUri.getScheme() + "://" + callbackUri.getHost()
                 + (callbackUri.getPort() < 0 ? "" : ":" + callbackUri.getPort());
-        var clientName = oauth.isGeminiClient(clientId) ? "Google" : "ChatGPT";
+        var isGoogle = oauth.isGeminiClient(clientId);
+        var clientName = isGoogle ? "Google" : "ChatGPT";
+        var formAction = "'self' " + callbackOrigin + (isGoogle ? " " + GOOGLE_FORM_REDIRECT_ORIGINS : "");
+        var errorBanner = errorMessage == null || errorMessage.isBlank() ? ""
+                : "<p class=\"err\" role=\"alert\">" + htmlEscape(errorMessage) + "</p>";
         return "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>连接 Remote Control MCP</title>"
-                + "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; form-action 'self' "
-                + htmlEscape(callbackOrigin) + "; base-uri 'none'\">"
-                + "<style>body{font-family:system-ui,sans-serif;max-width:560px;margin:12vh auto;padding:0 24px;color:#172033}main{border:1px solid #d8dee9;border-radius:16px;padding:28px;box-shadow:0 8px 30px #17203318}label{display:block;font-weight:600;margin:18px 0 8px}input{box-sizing:border-box;width:100%;padding:12px;border:1px solid #aeb8c8;border-radius:8px;font-size:16px}button{margin-top:22px;width:100%;padding:12px;border:0;border-radius:8px;background:#1463d8;color:#fff;font-size:16px;cursor:pointer}.muted{color:#5b6575;font-size:14px}</style></head><body><main><h1>连接 Remote Control MCP</h1><p>" + clientName + " 正在请求访问你的 Remote Control 终端。请输入已分配给你的 RCM Token；Token 只用于本次授权，不会发送给 " + clientName + "。</p><form method=\"post\" action=\"/oauth/authorize\">"
+                + "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; form-action "
+                + htmlEscape(formAction) + "; base-uri 'none'\">"
+                + "<style>body{font-family:system-ui,sans-serif;max-width:560px;margin:12vh auto;padding:0 24px;color:#172033}main{border:1px solid #d8dee9;border-radius:16px;padding:28px;box-shadow:0 8px 30px #17203318}label{display:block;font-weight:600;margin:18px 0 8px}input{box-sizing:border-box;width:100%;padding:12px;border:1px solid #aeb8c8;border-radius:8px;font-size:16px}button{margin-top:22px;width:100%;padding:12px;border:0;border-radius:8px;background:#1463d8;color:#fff;font-size:16px;cursor:pointer}.muted{color:#5b6575;font-size:14px}.err{margin:14px 0 0;padding:10px 12px;border-radius:8px;background:#fef2f2;border:1px solid #fecaca;color:#b91c1c;font-size:14px}</style></head><body><main><h1>连接 Remote Control MCP</h1><p>" + clientName + " 正在请求访问你的 Remote Control 终端。请输入已分配给你的 RCM Token；Token 只用于本次授权，不会发送给 " + clientName + "。</p>" + errorBanner + "<form method=\"post\" action=\"/oauth/authorize\">"
                 + hidden + "<label for=\"rcm_token\">RCM Token</label><input id=\"rcm_token\" name=\"rcm_token\" type=\"password\" autocomplete=\"off\" required maxlength=1024><p class=\"muted\">授权后 " + clientName + " 将使用短期 OAuth 令牌调用 MCP。你可以在 Center 中撤销该连接凭证。</p><button type=\"submit\">授权并返回 " + clientName + "</button></form></main></body></html>";
+    }
+
+    private static String safeLogValue(String value) {
+        if (value == null || value.isBlank()) return "<empty>";
+        var cleaned = value.replaceAll("[\\r\\n\\t]", " ").trim();
+        return cleaned.length() > 128 ? cleaned.substring(0, 128) : cleaned;
     }
 
     private static String errorPage(String title, String message) {
