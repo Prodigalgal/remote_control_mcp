@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AdminApiError,
   listAudit,
@@ -13,10 +13,12 @@ import {
   type Task,
   type UpgradeCampaign,
 } from './api'
-import { PageId, Sidebar } from './components/Sidebar'
+import { Sidebar, type PageId } from './components/Sidebar'
 import { Topbar } from './components/Topbar'
 import { AuthGate } from './components/AuthGate'
+import { CommandPalette } from './components/CommandPalette'
 import { useToast } from './components/ToastProvider'
+import { isTaskActive } from './lib/format'
 import { OverviewView } from './views/OverviewView'
 import { MachinesView } from './views/MachinesView'
 import { TasksView } from './views/TasksView'
@@ -31,7 +33,9 @@ export default function App() {
   const notify = useToast()
   const [page, setPage] = useState<PageId>('overview')
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
+  const [paletteOpen, setPaletteOpen] = useState(false)
   const [search, setSearch] = useState('')
+  const [focusedMachineId, setFocusedMachineId] = useState('')
   const [adminToken, setAdminToken] = useState('')
   const [authenticated, setAuthenticated] = useState(false)
   const [centerReachable, setCenterReachable] = useState(false)
@@ -51,7 +55,8 @@ export default function App() {
     setAuthenticated(value)
   }, [])
 
-  const navigate = useCallback((next: PageId) => {
+  const navigate = useCallback((next: PageId, machineId?: string) => {
+    if (machineId !== undefined) setFocusedMachineId(machineId)
     setPage(next)
     setMobileNavOpen(false)
   }, [])
@@ -65,25 +70,25 @@ export default function App() {
     : 'idle'
 
   const connectionLabel = loading
-    ? '正在验证 Center...'
+    ? '正在验证 Center…'
     : authenticated && centerReachable && liveMachines
     ? 'Center 实时在线'
     : authenticated
     ? 'Center 暂时离线'
     : '需要 Admin Token 登录'
 
-  // Scroll to top on page change
   useEffect(() => {
     window.scrollTo({ top: 0, left: 0, behavior: 'auto' })
   }, [page])
 
-  // Refresh handler
   const refresh = useCallback(
     (token = adminToken, forceReleases = false, announceSuccess = false): Promise<void> => {
       const normalizedToken = token.trim()
       const key = `${normalizedToken}\u0000${forceReleases ? 'refresh' : 'cached'}`
       const announceRefresh = () => {
-        if (announceSuccess && centerReachableRef.current) notify(forceReleases ? '数据已刷新，版本目录已重新检查' : '数据已刷新', 'success')
+        if (announceSuccess && centerReachableRef.current) {
+          notify(forceReleases ? '数据已刷新，版本目录已重新检查' : '数据已刷新', 'success')
+        }
       }
       if (refreshInFlight.current?.key === key) return refreshInFlight.current.promise.then(announceRefresh)
 
@@ -113,7 +118,7 @@ export default function App() {
                 stale: true,
                 available: false,
                 warning: '版本目录暂不可用',
-              })
+              }),
             ),
             listAudit(normalizedToken).catch(() => []),
           ])
@@ -154,11 +159,9 @@ export default function App() {
       refreshInFlight.current = { key, promise: tracked }
       return tracked.then(announceRefresh)
     },
-    [adminToken, markAuthenticated, notify]
+    [adminToken, markAuthenticated, notify],
   )
 
-  // Authenticate before exposing any business page. The request only starts
-  // after the user submits a token from AuthGate.
   useEffect(() => {
     if (!adminToken.trim()) {
       centerReachableRef.current = false
@@ -175,7 +178,7 @@ export default function App() {
     void refresh(adminToken)
   }, [adminToken, markAuthenticated, refresh])
 
-  // Real-time long polling loop, enabled only after authentication succeeds.
+  // Event-driven long-poll watch loop (zero fixed-interval timers).
   useEffect(() => {
     if (!adminToken.trim() || !authenticated) return
     const controller = new AbortController()
@@ -208,20 +211,33 @@ export default function App() {
     }
   }, [adminToken, authenticated, refresh])
 
-  // Keyboard shortcut (⌘K or / to focus search)
+  // Keyboard shortcuts: ⌘K / Ctrl+K opens Spotlight Command Palette, / focuses quick filter.
   useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      const isModifierK = (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k'
-      const isSlash = e.key === '/' && !['INPUT', 'TEXTAREA', 'SELECT'].includes((document.activeElement as HTMLElement)?.tagName)
-      if (isModifierK || isSlash) {
-        e.preventDefault()
-        const input = document.querySelector<HTMLInputElement>('.search-box input')
-        input?.focus()
+    if (!authenticated) return
+    const handleKeyDown = (event: KeyboardEvent) => {
+      const target = document.activeElement as HTMLElement | null
+      const inEditable = target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)
+
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault()
+        setPaletteOpen((open) => !open)
+        return
+      }
+      if (event.key === '/' && !inEditable) {
+        event.preventDefault()
+        document.querySelector<HTMLInputElement>('.search-box input')?.focus()
       }
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [])
+  }, [authenticated])
+
+  const badges = useMemo(() => ({
+    machinesTotal: liveMachines?.length ?? 0,
+    machinesOnline: liveMachines?.filter((m) => m.online).length ?? 0,
+    activeTasks: liveTasks?.filter((t) => isTaskActive(t.status)).length ?? 0,
+    activeUpgrades: liveUpgrades?.filter((u) => ['running', 'paused'].includes(u.status)).length ?? 0,
+  }), [liveMachines, liveTasks, liveUpgrades])
 
   if (!authenticated) {
     return (
@@ -237,112 +253,133 @@ export default function App() {
   }
 
   return (
-    <div className="app-shell">
-      <Sidebar
-        currentPage={page}
-        onNavigate={navigate}
-        isOpen={mobileNavOpen}
-        onCloseMobile={() => setMobileNavOpen(false)}
-        connectionState={connectionState}
-        connectionLabel={connectionLabel}
-      />
+    <>
+      <a href="#main-content" className="skip-link">跳至主内容</a>
 
-      <main className="main-content">
-        <Topbar
+      <div className="app-shell">
+        <Sidebar
           currentPage={page}
-          search={search}
-          onSearchChange={setSearch}
-          onToggleMobileNav={() => setMobileNavOpen((open) => !open)}
+          onNavigate={navigate}
+          onOpenPalette={() => setPaletteOpen(true)}
+          isOpen={mobileNavOpen}
+          onCloseMobile={() => setMobileNavOpen(false)}
           connectionState={connectionState}
           connectionLabel={connectionLabel}
-          loading={loading}
-          onRefresh={() => void refresh(adminToken, true, true)}
+          badges={badges}
         />
 
-        <div className="page-container">
-          {page === 'overview' && (
-            <OverviewView
-              onNavigate={navigate}
-              rows={liveMachines}
-              tasks={liveTasks}
-              upgrades={liveUpgrades}
-              query={search}
-            />
-          )}
+        <main id="main-content" className="main-content" tabIndex={-1}>
+          <Topbar
+            currentPage={page}
+            search={search}
+            onSearchChange={setSearch}
+            onOpenPalette={() => setPaletteOpen(true)}
+            onToggleMobileNav={() => setMobileNavOpen((open) => !open)}
+            connectionState={connectionState}
+            connectionLabel={connectionLabel}
+            loading={loading}
+            onRefresh={() => void refresh(adminToken, true, true)}
+          />
 
-          {page === 'machines' && (
-            <MachinesView
-              rows={liveMachines}
-              token={adminToken}
-              onEnroll={() => navigate('enrollment')}
-              query={search}
-            />
-          )}
+          <div className="page-container">
+            {page === 'overview' && (
+              <OverviewView
+                onNavigate={navigate}
+                rows={liveMachines}
+                tasks={liveTasks}
+                upgrades={liveUpgrades}
+                query={search}
+              />
+            )}
 
-          {page === 'tasks' && (
-            <TasksView
-              rows={liveTasks}
-              machines={liveMachines ?? []}
-              adminToken={adminToken}
-              onRefresh={() => void refresh()}
-              query={search}
-            />
-          )}
+            {page === 'machines' && (
+              <MachinesView
+                rows={liveMachines}
+                token={adminToken}
+                onEnroll={() => navigate('enrollment')}
+                onNavigate={navigate}
+                query={search}
+              />
+            )}
 
-          {page === 'artifacts' && (
-            <ArtifactsView
-              token={adminToken}
-              machines={liveMachines ?? []}
-              query={search}
-            />
-          )}
+            {page === 'tasks' && (
+              <TasksView
+                rows={liveTasks}
+                machines={liveMachines ?? []}
+                adminToken={adminToken}
+                onRefresh={() => void refresh()}
+                query={search}
+                initialMachineId={focusedMachineId}
+              />
+            )}
 
-          {page === 'audit' && (
-            <AuditView
-              rows={liveAudit}
-              machines={liveMachines ?? []}
-              token={adminToken}
-              onRefresh={() => void refresh()}
-              query={search}
-            />
-          )}
+            {page === 'artifacts' && (
+              <ArtifactsView
+                token={adminToken}
+                machines={liveMachines ?? []}
+                query={search}
+                initialMachineId={focusedMachineId}
+              />
+            )}
 
-          {page === 'enrollment' && (
-            <EnrollmentView
-              adminToken={adminToken}
-              releases={liveReleases}
-            />
-          )}
+            {page === 'audit' && (
+              <AuditView
+                rows={liveAudit}
+                machines={liveMachines ?? []}
+                token={adminToken}
+                onRefresh={() => void refresh()}
+                query={search}
+              />
+            )}
 
-          {page === 'access' && (
-            <AccessControlView
-              token={adminToken}
-              machines={liveMachines ?? []}
-            />
-          )}
+            {page === 'enrollment' && (
+              <EnrollmentView
+                adminToken={adminToken}
+                releases={liveReleases}
+              />
+            )}
 
-          {page === 'upgrades' && (
-            <UpgradesView
-              token={adminToken}
-              rows={liveUpgrades}
-              releases={liveReleases}
-              machines={liveMachines ?? []}
-              onRefresh={() => void refresh()}
-              onRefreshReleases={() => void refresh(adminToken, true, true)}
-              query={search}
-            />
-          )}
+            {page === 'access' && (
+              <AccessControlView
+                token={adminToken}
+                machines={liveMachines ?? []}
+              />
+            )}
 
-          {page === 'settings' && (
-            <SettingsView
-              token={adminToken}
-              machines={liveMachines ?? []}
-              onTokenChange={setAdminToken}
-              onRefresh={() => void refresh()}
-            />
-          )}
-        </div>
-      </main>
-    </div>
+            {page === 'upgrades' && (
+              <UpgradesView
+                token={adminToken}
+                rows={liveUpgrades}
+                releases={liveReleases}
+                machines={liveMachines ?? []}
+                onRefresh={() => void refresh()}
+                onRefreshReleases={() => void refresh(adminToken, true, true)}
+                query={search}
+              />
+            )}
+
+            {page === 'settings' && (
+              <SettingsView
+                token={adminToken}
+                machines={liveMachines ?? []}
+                initialMachineId={focusedMachineId}
+                onTokenChange={setAdminToken}
+                onRefresh={() => void refresh()}
+              />
+            )}
+          </div>
+        </main>
+      </div>
+
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        onNavigate={(next) => navigate(next)}
+        onRefresh={() => void refresh(adminToken, true, true)}
+        onQuickFilter={(text) => setSearch(text)}
+        machines={liveMachines ?? []}
+        tasks={liveTasks ?? []}
+      />
+    </>
   )
 }

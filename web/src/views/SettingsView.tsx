@@ -1,5 +1,16 @@
 import { useEffect, useState } from 'react'
-import { KeyIcon, SettingsIcon } from '../icons/Icons'
+import {
+  EyeIcon,
+  EyeOffIcon,
+  KeyIcon,
+  LogOutIcon,
+  MonitorIcon,
+  MoonIcon,
+  SettingsIcon,
+  SlidersIcon,
+  SunIcon,
+} from '../icons/Icons'
+import { useTheme, type ThemePreference } from '../context/ThemeContext'
 import { useToast } from '../components/ToastProvider'
 import {
   getMachineConfig,
@@ -12,6 +23,7 @@ import {
 interface SettingsViewProps {
   token: string
   machines: Machine[]
+  initialMachineId?: string
   onTokenChange: (token: string) => void
   onRefresh: () => void
 }
@@ -19,32 +31,28 @@ interface SettingsViewProps {
 export function SettingsView({
   token,
   machines,
+  initialMachineId = '',
   onTokenChange,
   onRefresh,
 }: SettingsViewProps) {
   const notify = useToast()
+  const { preference, setPreference, reducedTransparency, setReducedTransparency } = useTheme()
   const [localToken, setLocalToken] = useState(token)
   const [revealed, setRevealed] = useState(false)
-  const [selectedMachineId, setSelectedMachineId] = useState(machines[0]?.id ?? '')
+  const [selectedMachineId, setSelectedMachineId] = useState(initialMachineId || machines[0]?.id || '')
   const [machineConfig, setMachineConfig] = useState<AgentConfig | null>(null)
   const [loadingConfig, setLoadingConfig] = useState(false)
   const [savingConfig, setSavingConfig] = useState(false)
-
-  useEffect(() => {
-    if (machines.length > 0 && (!selectedMachineId || !machines.some((m) => m.id === selectedMachineId))) {
-      setSelectedMachineId(machines[0].id)
-    }
-  }, [machines, selectedMachineId])
-
-  // Form states for config update
   const [pollIntervalMs, setPollIntervalMs] = useState(1000)
   const [maxConcurrency, setMaxConcurrency] = useState(4)
 
-  const handleSaveToken = (e: React.FormEvent) => {
-    e.preventDefault()
-    onTokenChange(localToken.trim())
-    notify('正在使用更新后的 Admin Token 连接 Center', 'info')
-  }
+  useEffect(() => {
+    if (initialMachineId && machines.some((m) => m.id === initialMachineId)) {
+      setSelectedMachineId(initialMachineId)
+    } else if (machines.length > 0 && (!selectedMachineId || !machines.some((m) => m.id === selectedMachineId))) {
+      setSelectedMachineId(machines[0].id)
+    }
+  }, [machines, selectedMachineId, initialMachineId])
 
   const loadConfig = async (mId = selectedMachineId) => {
     if (!token.trim() || !mId) return
@@ -68,8 +76,14 @@ export function SettingsView({
     }
   }, [selectedMachineId, token])
 
-  const handleUpdateConfig = async (e: React.FormEvent) => {
-    e.preventDefault()
+  const handleSaveToken = (event: React.FormEvent) => {
+    event.preventDefault()
+    onTokenChange(localToken.trim())
+    notify('正在使用更新后的 Admin Token 连接 Center', 'info')
+  }
+
+  const handleUpdateConfig = async (event: React.FormEvent) => {
+    event.preventDefault()
     if (!token.trim() || !selectedMachineId) return
     setSavingConfig(true)
     try {
@@ -93,7 +107,7 @@ export function SettingsView({
       notify('当前已是初代配置，无法进一步回滚', 'warning')
       return
     }
-    if (!window.confirm(`确认将配置回滚到上一代配置吗？`)) return
+    if (!window.confirm('确认将配置回滚到上一代配置吗？')) return
     try {
       const res = await rollbackMachineConfig(token, selectedMachineId)
       setMachineConfig(res)
@@ -106,194 +120,236 @@ export function SettingsView({
     }
   }
 
+  const selectedMachine = machines.find((m) => m.id === selectedMachineId) ?? null
+  const themeOptions: Array<{ id: ThemePreference; label: string; icon: React.ReactNode }> = [
+    { id: 'dark', label: '深色琉璃', icon: <MoonIcon size={12} /> },
+    { id: 'light', label: '浅色凝霜', icon: <SunIcon size={12} /> },
+    { id: 'system', label: '跟随系统', icon: <MonitorIcon size={12} /> },
+  ]
+
   return (
-    <div>
-      {/* Header */}
-      <div style={{ marginBottom: '24px' }}>
-        <h2 style={{ margin: 0, fontSize: '20px', fontWeight: 800, color: '#fff', letterSpacing: '-0.02em' }}>
-          系统设置与运行时治理
-        </h2>
-        <p style={{ margin: '4px 0 0', fontSize: '13px', color: 'var(--text-secondary)' }}>
-          配置 Center 通信凭证、修改 Agent 动态轮询与并发限制，保障集群稳定高可用。
-        </p>
-      </div>
-
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: '24px' }}>
-        {/* Admin Token Card */}
-        <div className="card" style={{ padding: '24px' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '16px' }}>
-            <div
-              style={{
-                width: '34px',
-                height: '34px',
-                borderRadius: 'var(--radius-md)',
-                background: 'rgba(99, 102, 241, 0.12)',
-                border: '1px solid rgba(99, 102, 241, 0.25)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                color: 'var(--accent-primary)',
-              }}
-            >
-              <KeyIcon size={17} />
-            </div>
-            <div>
-              <h3 style={{ margin: 0, fontSize: '15px', fontWeight: 700, color: '#fff' }}>
-                Center 访问凭证 (Admin Token)
-              </h3>
-              <span style={{ fontSize: '11px', color: 'var(--text-tertiary)' }}>
-                仅保留在当前会话内存中，不写入本地 localStorage
-              </span>
-            </div>
-          </div>
-
-          <form onSubmit={handleSaveToken}>
-            <div className="form-group">
-              <label className="form-label">管理员认证密钥</label>
-              <div style={{ display: 'flex', gap: '8px' }}>
-                <input
-                  type={revealed ? 'text' : 'password'}
-                  className="form-input font-mono"
-                  placeholder="输入 Java Center 的 RCM_ADMIN_TOKEN"
-                  value={localToken}
-                  onChange={(e) => setLocalToken(e.target.value)}
-                  autoComplete="current-password"
-                  style={{ fontSize: '12px' }}
-                />
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={() => setRevealed(!revealed)}
-                >
-                  {revealed ? '隐藏' : '明文'}
-                </button>
+    <div className="workspace view-enter">
+      <div className="split-grid balanced">
+        {/* Left Column: Session Auth + Appearance & Accessibility */}
+        <div className="stack-col">
+          <section className="glass-pane" style={{ flex: '0 0 auto' }} aria-label="Center 访问凭证">
+            <header className="pane-header">
+              <div className="pane-title-group">
+                <KeyIcon size={15} style={{ color: 'var(--accent-primary)' }} />
+                <h2 className="pane-title">Center 访问凭证 (Admin Token)</h2>
               </div>
-            </div>
+              <span className="tag-badge">仅内存保存</span>
+            </header>
 
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '16px' }}>
-              <button
-                type="button"
-                className="btn btn-ghost btn-sm"
-                onClick={() => {
-                  setLocalToken('')
-                  onTokenChange('')
-                  onRefresh()
-                }}
-              >
-                退出登录并清空凭证
-              </button>
-
-              <button type="submit" className="btn btn-primary btn-sm">
-                保存并连接
-              </button>
-            </div>
-          </form>
-        </div>
-
-        {/* Runtime Config Editor */}
-        <div className="card" style={{ padding: '24px' }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '16px' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-              <div
-                style={{
-                  width: '34px',
-                  height: '34px',
-                  borderRadius: 'var(--radius-md)',
-                  background: 'rgba(56, 189, 248, 0.1)',
-                  border: '1px solid rgba(56, 189, 248, 0.25)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  color: 'var(--accent-sky)',
-                }}
-              >
-                <SettingsIcon size={17} />
-              </div>
-              <div>
-                <h3 style={{ margin: 0, fontSize: '15px', fontWeight: 700, color: '#fff' }}>
-                  Agent 动态运行时参数
-                </h3>
-                <span style={{ fontSize: '11px', color: 'var(--text-tertiary)' }}>
-                  支持配置代际追踪与秒级热回滚
-                </span>
-              </div>
-            </div>
-
-            {machineConfig && (
-              <span className="version-tag" style={{ color: 'var(--accent-sky)' }}>
-                代际: g{machineConfig.generation}
-              </span>
-            )}
-          </div>
-
-          <div className="form-group">
-            <label className="form-label">选择目标机器</label>
-            <select
-              className="form-select"
-              value={selectedMachineId}
-              onChange={(e) => setSelectedMachineId(e.target.value)}
-            >
-              {machines.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.name} ({m.hostId})
-                </option>
-              ))}
-            </select>
-          </div>
-
-          {machineConfig ? (
-            <form onSubmit={handleUpdateConfig}>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '14px' }}>
-                <div className="form-group">
-                  <label className="form-label">轮询间隔 (ms)</label>
+            <form onSubmit={handleSaveToken} className="pane-body">
+              <div className="form-group">
+                <label className="form-label" htmlFor="settings-token">管理员认证密钥</label>
+                <div style={{ display: 'flex', gap: 8 }}>
                   <input
-                    type="number"
-                    className="form-input"
-                    value={pollIntervalMs}
-                    onChange={(e) => setPollIntervalMs(Number(e.target.value))}
-                    min={200}
-                    max={60000}
+                    id="settings-token"
+                    type={revealed ? 'text' : 'password'}
+                    className="form-input font-mono"
+                    placeholder="输入 Java Center 的 RCM_ADMIN_TOKEN"
+                    value={localToken}
+                    onChange={(event) => setLocalToken(event.target.value)}
+                    autoComplete="current-password"
                   />
-                </div>
-
-                <div className="form-group">
-                  <label className="form-label">最大并行任务数</label>
-                  <input
-                    type="number"
-                    className="form-input"
-                    value={maxConcurrency}
-                    onChange={(e) => setMaxConcurrency(Number(e.target.value))}
-                    min={1}
-                    max={64}
-                  />
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => setRevealed((v) => !v)}
+                    aria-label={revealed ? '隐藏密钥' : '显示明文'}
+                  >
+                    {revealed ? <EyeOffIcon size={14} /> : <EyeIcon size={14} />}
+                    <span>{revealed ? '隐藏' : '明文'}</span>
+                  </button>
                 </div>
               </div>
 
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '16px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 12 }}>
                 <button
                   type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={handleRollback}
-                  disabled={machineConfig.generation <= 1}
+                  className="btn btn-danger btn-sm"
+                  onClick={() => {
+                    setLocalToken('')
+                    onTokenChange('')
+                    onRefresh()
+                  }}
                 >
-                  回滚至上一代
+                  <LogOutIcon size={13} />
+                  <span>退出并清空凭证</span>
                 </button>
-
-                <button
-                  type="submit"
-                  className="btn btn-primary btn-sm"
-                  disabled={savingConfig}
-                >
-                  {savingConfig ? '应用中...' : '更新配置'}
+                <button type="submit" className="btn btn-primary btn-sm">
+                  保存并重连
                 </button>
               </div>
             </form>
-          ) : (
-            <div style={{ padding: '20px', textAlign: 'center', color: 'var(--text-muted)', fontSize: '12px' }}>
-              {loadingConfig ? '正在加载配置参数...' : '请连接 Center 后查看运行时参数'}
+          </section>
+
+          <section className="glass-pane" style={{ flex: 1 }} aria-label="外观与无障碍偏好">
+            <header className="pane-header">
+              <div className="pane-title-group">
+                <SlidersIcon size={15} style={{ color: 'var(--accent-cyan)' }} />
+                <h2 className="pane-title">外观与无障碍 (Liquid Glass & AX)</h2>
+              </div>
+            </header>
+
+            <div className="pane-scroll pane-body">
+              <div className="setting-row">
+                <div>
+                  <div className="setting-row-title">液态玻璃主题</div>
+                  <div className="setting-row-desc">在深色琉璃与浅色凝霜之间即时切换光学材质</div>
+                </div>
+                <div className="segmented-group" role="radiogroup" aria-label="主题模式">
+                  {themeOptions.map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={preference === opt.id}
+                      className={`segmented-btn ${preference === opt.id ? 'active' : ''}`}
+                      onClick={() => setPreference(opt.id)}
+                    >
+                      {opt.icon}
+                      <span>{opt.label}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="setting-row">
+                <div>
+                  <div className="setting-row-title">降低透明度 (高对比模式)</div>
+                  <div className="setting-row-desc">将半透明液态玻璃切换为不透明高对比面板，提升可读性</div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={reducedTransparency}
+                  aria-label="切换降低透明度模式"
+                  className="glass-switch"
+                  onClick={() => setReducedTransparency(!reducedTransparency)}
+                >
+                  <span className="glass-switch-thumb" />
+                </button>
+              </div>
+
+              <div className="setting-row">
+                <div>
+                  <div className="setting-row-title">键盘效率快捷键</div>
+                  <div className="setting-row-desc">支持全键盘无障碍操作与 Spotlight 命令面板</div>
+                </div>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                  <span className="kbd-chip">⌘K 命令面板</span>
+                  <span className="kbd-chip">/ 页内过滤</span>
+                  <span className="kbd-chip">Esc 关闭弹窗</span>
+                </div>
+              </div>
             </div>
-          )}
+          </section>
         </div>
+
+        {/* Right Column: Agent Dynamic Runtime Tuning */}
+        <section className="glass-pane" aria-label="Agent 动态运行时参数">
+          <header className="pane-header">
+            <div className="pane-title-group">
+              <SettingsIcon size={15} style={{ color: 'var(--accent-purple)' }} />
+              <h2 className="pane-title">Agent 动态运行时参数</h2>
+            </div>
+            {machineConfig && (
+              <span className="tag-badge accent font-mono">代际 g{machineConfig.generation}</span>
+            )}
+          </header>
+
+          <div className="pane-scroll pane-body" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+            <div className="form-group" style={{ marginBottom: 0 }}>
+              <label className="form-label" htmlFor="settings-machine">目标机器节点</label>
+              <select
+                id="settings-machine"
+                className="form-select"
+                value={selectedMachineId}
+                onChange={(event) => setSelectedMachineId(event.target.value)}
+              >
+                {machines.length === 0 && <option value="">暂无已注册机器</option>}
+                {machines.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.name} ({m.hostId}) {m.online ? '· 在线' : '· 离线'}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {selectedMachine?.runtime && (
+              <div className="kv-grid">
+                <div className="kv-cell">
+                  <div className="kv-label">当前上报代际</div>
+                  <div className="kv-value font-mono">g{selectedMachine.runtime.configGeneration}</div>
+                </div>
+                <div className="kv-cell">
+                  <div className="kv-label">子进程总上限</div>
+                  <div className="kv-value tabular">{selectedMachine.runtime.maxTotalChildProcesses}</div>
+                </div>
+                <div className="kv-cell">
+                  <div className="kv-label">资源隔离机制</div>
+                  <div className="kv-value font-mono">{selectedMachine.runtime.resourceEnforcement}</div>
+                </div>
+                <div className="kv-cell">
+                  <div className="kv-label">单任务超时上限</div>
+                  <div className="kv-value tabular">{selectedMachine.runtime.maxTaskDurationSeconds} s</div>
+                </div>
+              </div>
+            )}
+
+            {machineConfig ? (
+              <form onSubmit={handleUpdateConfig} className="glass-subcard">
+                <div className="form-row">
+                  <div className="form-group">
+                    <label className="form-label" htmlFor="cfg-poll">轮询间隔 (ms)</label>
+                    <input
+                      id="cfg-poll"
+                      type="number"
+                      className="form-input tabular"
+                      value={pollIntervalMs}
+                      onChange={(event) => setPollIntervalMs(Number(event.target.value))}
+                      min={200}
+                      max={60000}
+                    />
+                  </div>
+                  <div className="form-group">
+                    <label className="form-label" htmlFor="cfg-conc">最大并行任务数</label>
+                    <input
+                      id="cfg-conc"
+                      type="number"
+                      className="form-input tabular"
+                      value={maxConcurrency}
+                      onChange={(event) => setMaxConcurrency(Number(event.target.value))}
+                      min={1}
+                      max={64}
+                    />
+                  </div>
+                </div>
+
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 12 }}>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => void handleRollback()}
+                    disabled={machineConfig.generation <= 1}
+                  >
+                    回滚至上一代
+                  </button>
+                  <button type="submit" className="btn btn-primary btn-sm" disabled={savingConfig}>
+                    {savingConfig ? '应用中…' : '更新配置'}
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <div className="glass-subcard" style={{ textAlign: 'center', color: 'var(--text-tertiary)', padding: 24 }}>
+                {loadingConfig ? '正在加载节点配置参数…' : '选择已注册机器后即可查看与动态调整运行时参数'}
+              </div>
+            )}
+          </div>
+        </section>
       </div>
     </div>
   )

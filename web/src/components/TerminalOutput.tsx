@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react'
+import { CheckIcon } from '../icons/Icons'
 import { CopyButton } from './CopyButton'
 import { useToast } from './ToastProvider'
 
@@ -55,7 +56,7 @@ export function TerminalOutput({
     <div className="terminal-window">
       <div className="terminal-titlebar">
         <div style={{ display: 'flex', alignItems: 'center' }}>
-          <div className="terminal-dots">
+          <div className="terminal-dots" aria-hidden="true">
             <span className="terminal-dot red" />
             <span className="terminal-dot yellow" />
             <span className="terminal-dot green" />
@@ -64,69 +65,84 @@ export function TerminalOutput({
         </div>
 
         <div className="terminal-actions">
-          {onEncodingChange && <>
-            <input className="form-input terminal-encoding" aria-label="日志源编码" list={sourceOptions}
-              title="源编码：auto 为自动识别，也可输入字符集名称。按 Enter 或离开输入框应用，回显统一为 UTF-8。"
-              value={sourceDraft} maxLength={64} onChange={(event) => setSourceDraft(event.target.value)}
-              onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur() }}
-              onBlur={() => {
-                const selected = sourceDraft.trim() || 'auto'
-                setSourceDraft(selected)
-                if (selected !== encoding) onEncodingChange(selected)
-              }} />
-            <datalist id={sourceOptions}>
-              <option value="auto" label="自动识别源编码" />
-              <option value="UTF-8" /><option value="GB18030" /><option value="GBK" />
-              <option value="UTF-16LE" /><option value="UTF-16BE" />
-              <option value="windows-1252" /><option value="Shift_JIS" /><option value="IBM850" />
-            </datalist>
-          </>}
+          {onEncodingChange && (
+            <>
+              <input
+                className="form-input terminal-encoding"
+                aria-label="日志源编码"
+                list={sourceOptions}
+                title="源编码：auto 为自动识别，也可输入字符集名称。按 Enter 或离开输入框应用，回显统一为 UTF-8。"
+                value={sourceDraft}
+                maxLength={64}
+                onChange={(event) => setSourceDraft(event.target.value)}
+                onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur() }}
+                onBlur={() => {
+                  const selected = sourceDraft.trim() || 'auto'
+                  setSourceDraft(selected)
+                  if (selected !== encoding) onEncodingChange(selected)
+                }}
+              />
+              <datalist id={sourceOptions}>
+                <option value="auto" label="自动识别源编码" />
+                <option value="UTF-8" />
+                <option value="GB18030" />
+                <option value="GBK" />
+                <option value="UTF-16LE" />
+                <option value="UTF-16BE" />
+                <option value="windows-1252" />
+                <option value="Shift_JIS" />
+                <option value="IBM850" />
+              </datalist>
+            </>
+          )}
+
           {onRefresh && (
             <button
               type="button"
-              className="btn btn-ghost btn-sm"
+              className="btn btn-ghost btn-xs"
               onClick={onRefresh}
               disabled={loading}
               title="刷新输出"
             >
-              {loading ? '刷新中...' : '刷新'}
+              {loading ? '刷新中…' : '刷新'}
             </button>
           )}
 
           {hasMore && onLoadMore && (
             <button
               type="button"
-              className="btn btn-secondary btn-sm"
+              className="btn btn-secondary btn-xs"
               onClick={onLoadMore}
               disabled={loading}
             >
-              加载更多日志
+              加载更多
             </button>
           )}
 
           <button
             type="button"
-            className="btn btn-ghost btn-sm"
-            onClick={() => setAutoScroll(!autoScroll)}
-            style={{ color: autoScroll ? 'var(--accent-sky)' : 'var(--text-tertiary)' }}
+            className="btn btn-ghost btn-xs"
+            onClick={() => setAutoScroll((prev) => !prev)}
+            aria-pressed={autoScroll}
+            style={{ color: autoScroll ? '#5ac8fa' : '#94a3b8' }}
           >
-            {autoScroll ? '✓ 自动跟随' : '锁定滚动'}
+            {autoScroll && <CheckIcon size={11} />}
+            <span>{autoScroll ? '自动跟随' : '锁定滚动'}</span>
           </button>
 
           <CopyButton text={content} label="复制" />
         </div>
       </div>
 
-      <div style={{ padding: '6px 16px', color: live ? 'var(--accent-sky)' : 'var(--text-tertiary)', fontSize: '11px', borderBottom: '1px solid var(--border-subtle)' }}>
-        {live ? '实时接收 · 等待宿主机回传' : '日志记录'}
-        {receivedAt != null && ` · 最近接收 ${new Date(receivedAt).toLocaleTimeString()}`}
+      <div className={`terminal-status-strip ${live ? 'live' : ''}`}>
+        <span>
+          {live ? '实时接收 · 等待宿主机回传' : '日志记录'}
+          {receivedAt != null && ` · 最近接收 ${new Date(receivedAt).toLocaleTimeString('zh-CN', { hour12: false })}`}
+        </span>
       </div>
 
-      <pre
-        ref={bodyRef}
-        className="terminal-body"
-      >
-        {content || <span style={{ color: 'var(--text-muted)' }}>{live ? '等待宿主机回传输出…' : '-- 暂无输出内容 --'}</span>}
+      <pre ref={bodyRef} className="terminal-body">
+        {content || <span style={{ color: '#64748b' }}>{live ? '等待宿主机回传输出…' : '-- 暂无输出内容 --'}</span>}
       </pre>
     </div>
   )

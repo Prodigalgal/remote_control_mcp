@@ -15,8 +15,8 @@ export function CopyButton({ text, label, className = '', size = 'sm' }: CopyBut
   const timer = useRef<number | undefined>(undefined)
   useEffect(() => () => window.clearTimeout(timer.current), [])
 
-  const handleCopy = async (e: React.MouseEvent) => {
-    e.stopPropagation()
+  const handleCopy = async (event: React.MouseEvent) => {
+    event.stopPropagation()
     try {
       try {
         await navigator.clipboard.writeText(text)
@@ -33,28 +33,34 @@ export function CopyButton({ text, label, className = '', size = 'sm' }: CopyBut
       }
       setCopied(true)
       window.clearTimeout(timer.current)
-      timer.current = window.setTimeout(() => setCopied(false), 2000)
+      timer.current = window.setTimeout(() => setCopied(false), 1800)
       notify('已复制到剪贴板', 'success')
     } catch {
       notify('复制失败，请手动选择并复制内容', 'error')
     }
   }
 
+  const displayLabel = copied ? '已复制' : (label ?? '复制')
+
   return (
     <button
       type="button"
-      className={`btn btn-secondary ${size === 'sm' ? 'btn-sm' : ''} ${className}`}
+      className={`btn btn-secondary ${size === 'sm' ? 'btn-xs' : 'btn-sm'} ${className}`}
       onClick={handleCopy}
       title="复制到剪贴板"
-      style={{
-        transition: 'all 0.2s cubic-bezier(0.16, 1, 0.3, 1)',
-        color: copied ? 'var(--accent-emerald)' : undefined,
-        borderColor: copied ? 'rgba(16, 185, 129, 0.3)' : undefined,
-        background: copied ? 'var(--accent-emerald-soft)' : undefined
-      }}
+      aria-label={label ? `复制${label}` : '复制到剪贴板'}
+      style={
+        copied
+          ? {
+              color: 'var(--accent-emerald)',
+              borderColor: 'var(--accent-emerald-border)',
+              background: 'var(--accent-emerald-soft)',
+            }
+          : undefined
+      }
     >
-      {copied ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
-      <span>{copied ? '已复制' : (label ?? '复制')}</span>
+      {copied ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
+      {displayLabel && <span>{displayLabel}</span>}
     </button>
   )
 }

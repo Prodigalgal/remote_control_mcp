@@ -1,23 +1,408 @@
-.file-manager h2,.file-dialog h3{margin:0;color:var(--text-primary,#fff)}
-.file-manager p,.file-dialog p{font-size:13px;line-height:1.6;color:var(--text-secondary)}
-.file-toolbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:14px}
-.file-toolbar header,.file-toolbar>div:first-child{flex:1}
-.file-toolbar .form-input:not(.file-path),.file-toolbar .form-select{width:200px;max-width:100%}
-.file-path{flex:1;min-width:220px}.file-muted{font-size:12px;color:var(--text-secondary)}
-.file-table-scroll{overflow:auto;border:1px solid var(--border-color,#2a2f3c);border-radius:12px}
-.file-table{border-collapse:collapse;width:100%;min-width:680px;font-size:13px;text-align:left}
-.file-table th,.file-table td{padding:12px;border-bottom:1px solid var(--border-color,#2a2f3c)}
-.file-table th{color:var(--text-secondary);background:var(--bg-card,#151a24);white-space:nowrap}
-.file-table td:first-child{width:36px}.file-table td:nth-child(2){max-width:420px;overflow-wrap:anywhere}
-.file-table small{display:block;color:var(--text-secondary)}
-.file-name{background:none;border:none;color:var(--text-primary,#fff);cursor:pointer;text-align:left;font:inherit;padding:0;overflow-wrap:anywhere}
-.file-name:hover{text-decoration:underline}.file-row-actions{display:flex;gap:6px;flex-wrap:wrap}.file-row-actions .btn{padding:5px 9px;font-size:12px}
-.file-task{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:10px 0;font-size:12px;color:var(--text-secondary)}
-.file-task>span{flex:1}.file-pagination{justify-content:flex-end;margin-top:14px}.file-pagination>span{margin-right:auto}
-.file-dialog{width:min(620px,calc(100vw - 32px));max-height:85vh;overflow:auto;background:var(--bg-card,#151a24);color:var(--text-primary,#fff);border:1px solid var(--border-color,#323846);border-radius:16px;padding:24px}
-.file-dialog::backdrop{background:#0009}.file-dialog label{display:block;margin:16px 0;font-size:13px}.file-dialog label>.form-input,.file-dialog label>.form-select{display:block;width:100%;margin-top:8px}
-.file-dialog .file-check{display:flex;align-items:center;gap:8px}.file-dialog footer{display:flex;justify-content:flex-end;gap:10px;margin-top:20px}
-.file-targets{font:12px ui-monospace,monospace;overflow-wrap:anywhere;max-height:140px;overflow:auto;margin:16px 0;color:var(--text-secondary)}
-.file-editor-dialog{width:min(1000px,calc(100vw - 32px))}.file-editor{display:block;width:100%;min-height:300px;font:13px/1.6 ui-monospace,monospace;resize:vertical;white-space:pre}
-.file-properties>div{display:grid;grid-template-columns:90px 1fr;gap:12px;margin-bottom:10px;font-size:13px}.file-properties dt{color:var(--text-secondary)}.file-properties dd{margin:0;overflow-wrap:anywhere}
-@media(max-width:640px){.file-toolbar .form-select,.file-toolbar .form-input:not(.file-path){width:100%}.file-path{min-width:160px}.file-dialog{padding:16px}}
+/* ==========================================================================
+   Finder-Style Single-Viewport File Manager (Liquid Glass)
+   ========================================================================== */
+
+.file-manager {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow: hidden;
+}
+
+.file-chrome {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px 12px;
+  border-radius: var(--radius-lg);
+}
+
+.file-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.file-toolbar .form-input,
+.file-toolbar .form-select {
+  min-height: 30px;
+  padding: 4px 10px;
+  font-size: 12px;
+}
+
+.file-toolbar .form-select {
+  padding-right: 26px;
+}
+
+.file-toolbar .form-input:not(.file-path) {
+  width: 140px;
+  max-width: 100%;
+}
+
+.file-toolbar .form-select {
+  width: 186px;
+  max-width: 100%;
+}
+
+.file-path {
+  flex: 1 1 200px;
+  min-width: 160px;
+}
+
+.file-search-input {
+  flex: 0 1 240px;
+  min-width: 150px;
+}
+
+.file-divider {
+  width: 1px;
+  height: 18px;
+  background: var(--glass-border-subtle);
+  margin: 0 2px;
+}
+
+.file-muted {
+  font-size: 11.5px;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+
+.file-task {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 7px 12px;
+  border-radius: var(--radius-md);
+  background: var(--accent-primary-soft);
+  border: 1px solid var(--accent-primary-border);
+  font-size: 12px;
+  color: var(--text-primary);
+}
+
+.file-task.warning {
+  background: var(--accent-amber-soft);
+  border-color: var(--accent-amber-border);
+}
+
+.file-task > span {
+  flex: 1;
+  min-width: 180px;
+}
+
+.file-table-pane {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.file-table-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.file-table {
+  border-collapse: separate;
+  border-spacing: 0;
+  width: 100%;
+  min-width: 640px;
+  font-size: 12.5px;
+  text-align: left;
+}
+
+.file-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  padding: 8px 11px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-tertiary);
+  background: var(--glass-table-head-bg);
+  backdrop-filter: var(--glass-blur-sm);
+  -webkit-backdrop-filter: var(--glass-blur-sm);
+  border-bottom: 1px solid var(--glass-border-subtle);
+  white-space: nowrap;
+}
+
+.file-table tbody td {
+  padding: 6px 11px;
+  border-bottom: 1px solid var(--glass-border-subtle);
+  color: var(--text-secondary);
+  vertical-align: middle;
+}
+
+.file-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.file-table tbody tr:hover td {
+  background: var(--glass-row-hover);
+  color: var(--text-primary);
+}
+
+.file-table tbody tr[data-selected='true'] td {
+  background: var(--glass-row-selected);
+}
+
+.file-table td:first-child,
+.file-table th:first-child {
+  width: 34px;
+  text-align: center;
+}
+
+.file-table input[type='checkbox'] {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--accent-primary);
+  cursor: pointer;
+}
+
+.file-table td:nth-child(2) {
+  max-width: 380px;
+  overflow-wrap: anywhere;
+}
+
+.file-table small {
+  display: block;
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+
+.file-entry-cell {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.file-entry-icon {
+  flex: 0 0 auto;
+  display: inline-flex;
+  color: var(--text-tertiary);
+}
+
+.file-entry-icon.dir {
+  color: var(--accent-primary);
+}
+
+.file-name {
+  background: none;
+  border: 0;
+  color: var(--text-primary);
+  font: inherit;
+  font-weight: 500;
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.file-name:hover {
+  color: var(--accent-primary);
+  text-decoration: underline;
+}
+
+.file-row-actions {
+  display: flex;
+  gap: 5px;
+  flex-wrap: nowrap;
+}
+
+.file-row-actions .btn {
+  min-height: 24px;
+  padding: 0 8px;
+  font-size: 11px;
+}
+
+.file-pagination {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--glass-border-subtle);
+  background: var(--glass-control-bg);
+}
+
+.file-pagination > span {
+  margin-right: auto;
+}
+
+/* Native <dialog> Modals in Liquid Glass */
+.file-dialog {
+  width: min(560px, calc(100vw - 28px));
+  max-height: 86dvh;
+  overflow: auto;
+  background: var(--glass-dialog-bg);
+  backdrop-filter: var(--glass-blur-lg);
+  -webkit-backdrop-filter: var(--glass-blur-lg);
+  color: var(--text-primary);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-2xl);
+  padding: 20px 22px;
+  box-shadow: var(--shadow-glass-lg);
+}
+
+.file-dialog::backdrop {
+  background: var(--glass-scrim);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+
+.file-dialog h3 {
+  margin: 0 0 8px;
+  font-family: var(--font-display);
+  font-size: 15.5px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.file-dialog p {
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+  margin: 8px 0;
+}
+
+.file-dialog label {
+  display: block;
+  margin: 12px 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.file-dialog label > .form-input,
+.file-dialog label > .form-select {
+  display: block;
+  width: 100%;
+  margin-top: 6px;
+}
+
+.file-dialog .file-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 500;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.file-dialog .file-check input[type='checkbox'] {
+  accent-color: var(--accent-primary);
+}
+
+.file-dialog footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--glass-border-subtle);
+}
+
+.file-targets {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+  max-height: 120px;
+  overflow: auto;
+  margin: 10px 0;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--glass-input-bg);
+  border: 1px solid var(--glass-border-subtle);
+  color: var(--text-secondary);
+}
+
+.file-editor-dialog {
+  width: min(920px, calc(100vw - 28px));
+}
+
+.file-editor {
+  display: block;
+  width: 100%;
+  min-height: 300px;
+  font: 12.5px/1.6 var(--font-mono);
+  resize: vertical;
+  white-space: pre;
+  margin-top: 8px;
+}
+
+.file-properties {
+  margin: 12px 0 0;
+}
+
+.file-properties > div {
+  display: grid;
+  grid-template-columns: 90px 1fr;
+  gap: 10px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--glass-border-subtle);
+  font-size: 12.5px;
+}
+
+.file-properties > div:last-child {
+  border-bottom: 0;
+}
+
+.file-properties dt {
+  color: var(--text-tertiary);
+  font-weight: 600;
+}
+
+.file-properties dd {
+  margin: 0;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.file-roots-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 10px 0;
+}
+
+@media (max-width: 960px) {
+  .file-manager {
+    overflow: visible;
+  }
+  .file-table-scroll {
+    max-height: 60vh;
+  }
+}
+
+@media (max-width: 640px) {
+  .file-chrome {
+    padding: 8px 10px;
+  }
+  .file-toolbar .form-select,
+  .file-toolbar .form-input:not(.file-path) {
+    width: 100%;
+    flex: 1 1 140px;
+  }
+  .file-path,
+  .file-search-input {
+    min-width: 140px;
+    flex: 1 1 160px;
+  }
+  .file-divider {
+    display: none;
+  }
+  .file-dialog {
+    padding: 16px;
+  }
+}

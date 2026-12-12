@@ -47,25 +47,15 @@ export function PaginationBar({
   useEffect(() => {
     if (serverError) notify(serverError, 'error')
   }, [serverError, notify])
-  // If no items and no server error, don't show pagination
+
   if (totalItems === 0 && !serverHasMore && !serverError) {
     return null
   }
 
-  // Calculate smart page sequence
   const getPageNumbers = (): (number | string)[] => {
-    if (totalPages <= 7) {
-      return Array.from({ length: totalPages }, (_, i) => i + 1)
-    }
-
-    if (currentPage <= 4) {
-      return [1, 2, 3, 4, 5, '...', totalPages]
-    }
-
-    if (currentPage >= totalPages - 3) {
-      return [1, '...', totalPages - 4, totalPages - 3, totalPages - 2, totalPages - 1, totalPages]
-    }
-
+    if (totalPages <= 7) return Array.from({ length: totalPages }, (_, i) => i + 1)
+    if (currentPage <= 4) return [1, 2, 3, 4, 5, '...', totalPages]
+    if (currentPage >= totalPages - 3) return [1, '...', totalPages - 4, totalPages - 3, totalPages - 2, totalPages - 1, totalPages]
     return [1, '...', currentPage - 1, currentPage, currentPage + 1, '...', totalPages]
   }
 
@@ -76,27 +66,24 @@ export function PaginationBar({
   return (
     <div className={`pagination-container ${compact ? 'compact' : ''}`}>
       <div className="pagination-inner">
-        {/* Left: Item summary & page size selector */}
         <div className="pagination-summary">
-          <span className="pagination-range font-mono">
-            显示 {displayStart}–{displayEnd} / 共 {totalItems} {unit}
+          <span className="pagination-range font-mono tabular">
+            {displayStart}–{displayEnd} / {totalItems} {unit}
           </span>
 
-          {onPageSizeChange && pageSize && (
-            <div className="pagination-size-wrapper">
-              <select
-                className="pagination-size-select"
-                value={pageSize}
-                onChange={(e) => onPageSizeChange(Number(e.target.value))}
-                aria-label="每页显示条数"
-              >
-                {pageSizeOptions.map((opt) => (
-                  <option key={opt} value={opt}>
-                    {opt} {unit}/页
-                  </option>
-                ))}
-              </select>
-            </div>
+          {onPageSizeChange && pageSize && !compact && (
+            <select
+              className="pagination-size-select"
+              value={pageSize}
+              onChange={(event) => onPageSizeChange(Number(event.target.value))}
+              aria-label="每页显示条数"
+            >
+              {pageSizeOptions.map((opt) => (
+                <option key={opt} value={opt}>
+                  {opt} {unit}/页
+                </option>
+              ))}
+            </select>
           )}
 
           {(serverHasMore || serverError) && onServerLoadMore && (
@@ -107,16 +94,12 @@ export function PaginationBar({
               disabled={serverLoading}
               title="拉取云端历史后续记录"
             >
-              <RefreshCwIcon
-                size={12}
-                style={{ animation: serverLoading ? 'spin 1s linear infinite' : undefined }}
-              />
-              <span>{serverLoading ? '云端同步中...' : serverError ? '重试加载' : '加载更多云端数据'}</span>
+              <RefreshCwIcon size={11} className={serverLoading ? 'is-spinning' : ''} />
+              <span>{serverLoading ? '同步中…' : serverError ? '重试加载' : '加载更多云端数据'}</span>
             </button>
           )}
         </div>
 
-        {/* Right: Page navigation buttons */}
         <div className="pagination-nav">
           {!compact && totalPages > 4 && (
             <button
@@ -127,7 +110,7 @@ export function PaginationBar({
               title="第一页"
               aria-label="第一页"
             >
-              <ChevronsLeftIcon size={14} />
+              <ChevronsLeftIcon size={13} />
             </button>
           )}
 
@@ -138,23 +121,19 @@ export function PaginationBar({
             disabled={currentPage <= 1}
             aria-label="上一页"
           >
-            <ChevronLeftIcon size={14} />
+            <ChevronLeftIcon size={13} />
             {!compact && <span>上一页</span>}
           </button>
 
           {compact ? (
-            <span className="pagination-compact-indicator font-mono">
+            <span className="pagination-compact-indicator font-mono tabular">
               {currentPage} / {totalPages}
             </span>
           ) : (
             <div className="page-numbers">
               {pages.map((item, idx) => {
                 if (item === '...') {
-                  return (
-                    <span key={`ellipsis-${idx}`} className="page-ellipsis">
-                      …
-                    </span>
-                  )
+                  return <span key={`ellipsis-${idx}`} className="page-ellipsis">…</span>
                 }
                 const pageNum = item as number
                 const isActive = pageNum === currentPage
@@ -162,7 +141,7 @@ export function PaginationBar({
                   <button
                     key={pageNum}
                     type="button"
-                    className={`page-num-btn ${isActive ? 'active' : ''}`}
+                    className={`page-num-btn tabular ${isActive ? 'active' : ''}`}
                     onClick={() => onPageChange(pageNum)}
                     aria-current={isActive ? 'page' : undefined}
                   >
@@ -181,7 +160,7 @@ export function PaginationBar({
             aria-label="下一页"
           >
             {!compact && <span>下一页</span>}
-            <ChevronRightIcon size={14} />
+            <ChevronRightIcon size={13} />
           </button>
 
           {!compact && totalPages > 4 && (
@@ -193,7 +172,7 @@ export function PaginationBar({
               title="最后一页"
               aria-label="最后一页"
             >
-              <ChevronsRightIcon size={14} />
+              <ChevronsRightIcon size={13} />
             </button>
           )}
         </div>

@@ -1,16 +1,11 @@
 import { useEffect, useMemo, useState } from 'react'
-import {
-  ChevronDownIcon,
-  ChevronRightIcon,
-  FileCodeIcon,
-  PlusIcon,
-  TerminalIcon,
-} from '../icons/Icons'
-import { StatusBadge, StatusTone } from '../components/StatusBadge'
+import { AlertCircleIcon, DownloadIcon, FileCodeIcon, PlusIcon, TerminalIcon } from '../icons/Icons'
+import { StatusBadge } from '../components/StatusBadge'
 import { CopyButton } from '../components/CopyButton'
 import { TerminalOutput } from '../components/TerminalOutput'
 import { EmptyState } from '../components/EmptyState'
 import { PaginationBar } from '../components/PaginationBar'
+import { GlassDialog } from '../components/GlassDialog'
 import { useToast } from '../components/ToastProvider'
 import {
   cancelTask,
@@ -23,6 +18,14 @@ import {
 import { usePagedTail, usePagination } from '../utils'
 import { useTaskOutput } from '../useTaskOutput'
 import { commandForDisplay } from '../commandDisplay'
+import {
+  formatBytes,
+  formatTime,
+  getTaskStatusLabel,
+  getTaskTone,
+  isTaskActive,
+  isTaskTerminal,
+} from '../lib/format'
 
 interface TasksViewProps {
   rows: Task[] | null
@@ -30,6 +33,7 @@ interface TasksViewProps {
   adminToken: string
   onRefresh: () => void
   query: string
+  initialMachineId?: string
 }
 
 export function TasksView({
@@ -38,21 +42,25 @@ export function TasksView({
   adminToken,
   onRefresh,
   query,
+  initialMachineId = '',
 }: TasksViewProps) {
-  const [showComposer, setShowComposer] = useState(false)
-  const [createdTaskId, setCreatedTaskId] = useState('')
+  const [composerOpen, setComposerOpen] = useState(false)
   const [statusFilter, setStatusFilter] = useState<string>('all')
+  const [kindFilter, setKindFilter] = useState<string>('all')
+  const [selectedTaskId, setSelectedTaskId] = useState('')
   const paged = usePagedTail(rows, 50, (offset, limit) => listTasksPage(adminToken, offset, limit))
 
   const taskList = paged.rows ?? []
-  const filteredTasks = taskList
+  const machineNames = useMemo(() => Object.fromEntries(machines.map((m) => [m.id, m.name])), [machines])
+
+  const filteredTasks = useMemo(() => taskList
     .filter((task) => {
-      if (statusFilter === 'all') return true
-      if (statusFilter === 'active') {
-        return ['queued', 'dispatching', 'running', 'cancel_requested'].includes(task.status)
-      }
-      return task.status === statusFilter
+      if (statusFilter === 'active') return isTaskActive(task.status)
+      if (statusFilter === 'completed') return task.status === 'completed' || task.status === 'succeeded'
+      if (statusFilter !== 'all') return task.status === statusFilter
+      return true
     })
+    .filter((task) => kindFilter === 'all' || task.kind === kindFilter)
     .filter((task) => {
       if (!query.trim()) return true
       const q = query.toLowerCase()
@@ -61,29 +69,35 @@ export function TasksView({
         task.command?.toLowerCase().includes(q) ||
         commandForDisplay(task.command ?? '').toLowerCase().includes(q) ||
         task.machineId.toLowerCase().includes(q) ||
+        (machineNames[task.machineId]?.toLowerCase().includes(q) ?? false) ||
         task.kind.toLowerCase().includes(q)
       )
-    })
+    }), [taskList, statusFilter, kindFilter, query, machineNames])
 
-  const pagination = usePagination(filteredTasks, { defaultPageSize: 10 })
+  const pagination = usePagination(filteredTasks, { defaultPageSize: 12 })
+
+  useEffect(() => {
+    if (!filteredTasks.length) {
+      setSelectedTaskId('')
+      return
+    }
+    if (!filteredTasks.some((task) => task.id === selectedTaskId)) {
+      setSelectedTaskId(filteredTasks[0].id)
+    }
+  }, [filteredTasks, selectedTaskId])
+
+  const selectedTask = filteredTasks.find((task) => task.id === selectedTaskId) ?? null
 
   return (
-    <div>
-      {/* Top Controls */}
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '20px', flexWrap: 'wrap', gap: '14px' }}>
-        <div>
-          <h2 style={{ margin: 0, fontSize: '20px', fontWeight: 800, color: '#fff', letterSpacing: '-0.02em' }}>
-            任务记录
-          </h2>
-          <p style={{ margin: '4px 0 0', fontSize: '13px', color: 'var(--text-secondary)' }}>
-            查看命令、桌面和浏览器任务的实时状态与输出。
-          </p>
-        </div>
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
-          <div className="segmented-group">
+    <div className="workspace view-enter">
+      {/* Compact Toolbar */}
+      <div className="view-toolbar glass-shell">
+        <div className="view-toolbar-group">
+          <div className="segmented-group" role="tablist" aria-label="任务状态筛选">
             <button
               type="button"
+              role="tab"
+              aria-selected={statusFilter === 'all'}
               className={`segmented-btn ${statusFilter === 'all' ? 'active' : ''}`}
               onClick={() => setStatusFilter('all')}
             >
@@ -92,17 +106,19 @@ export function TasksView({
             </button>
             <button
               type="button"
+              role="tab"
+              aria-selected={statusFilter === 'active'}
               className={`segmented-btn ${statusFilter === 'active' ? 'active' : ''}`}
               onClick={() => setStatusFilter('active')}
             >
               <span>运行中</span>
-              <b style={{ color: 'var(--accent-sky)' }}>
-                {taskList.filter((t) => ['queued', 'dispatching', 'running', 'cancel_requested'].includes(t.status)).length}
-              </b>
+              <b style={{ color: 'var(--accent-primary)' }}>{taskList.filter((t) => isTaskActive(t.status)).length}</b>
             </button>
             <button
               type="button"
-              className={`segmented-btn ${statusFilter === 'completed' || statusFilter === 'succeeded' ? 'active' : ''}`}
+              role="tab"
+              aria-selected={statusFilter === 'completed'}
+              className={`segmented-btn ${statusFilter === 'completed' ? 'active' : ''}`}
               onClick={() => setStatusFilter('completed')}
             >
               <span>成功</span>
@@ -112,112 +128,521 @@ export function TasksView({
             </button>
             <button
               type="button"
+              role="tab"
+              aria-selected={statusFilter === 'failed'}
               className={`segmented-btn ${statusFilter === 'failed' ? 'active' : ''}`}
               onClick={() => setStatusFilter('failed')}
             >
               <span>失败</span>
-              <b style={{ color: 'var(--accent-rose)' }}>
-                {taskList.filter((t) => t.status === 'failed').length}
-              </b>
+              <b style={{ color: 'var(--accent-rose)' }}>{taskList.filter((t) => t.status === 'failed').length}</b>
             </button>
           </div>
 
-          <button
-            type="button"
-            className="btn btn-primary btn-sm"
-            onClick={() => setShowComposer(!showComposer)}
+          <select
+            className="form-select"
+            aria-label="筛选任务类型"
+            value={kindFilter}
+            onChange={(event) => setKindFilter(event.target.value)}
+            style={{ width: 126, minHeight: 30, padding: '3px 26px 3px 10px', fontSize: 12 }}
           >
-            <PlusIcon size={14} />
-            <span>{showComposer ? '关闭表单' : '新建任务'}</span>
-          </button>
+            <option value="all">全部类型</option>
+            <option value="command">command</option>
+            <option value="desktop">desktop</option>
+            <option value="browser">browser</option>
+            <option value="files">files</option>
+          </select>
         </div>
+
+        <button
+          type="button"
+          className="btn btn-primary btn-sm"
+          onClick={() => setComposerOpen(true)}
+        >
+          <PlusIcon size={14} />
+          <span>新建任务</span>
+        </button>
       </div>
 
-      {/* Task Composer Form */}
-      {showComposer && (
-        <TaskComposer
-          machines={machines}
-          token={adminToken}
-          onCreated={(task) => {
-            setCreatedTaskId(task.id)
-            setStatusFilter('all')
-            pagination.goToPage(1)
-            setShowComposer(false)
-            onRefresh()
-          }}
-        />
-      )}
+      {/* Master-Detail Split Workspace */}
+      <div className="split-grid master-left">
+        {/* Left: Task Feed */}
+        <section className="glass-pane" aria-label="任务列表">
+          <header className="pane-header">
+            <div className="pane-title-group">
+              <TerminalIcon size={15} style={{ color: 'var(--accent-primary)' }} />
+              <h2 className="pane-title">执行记录</h2>
+              <span className="tag-badge tabular">{filteredTasks.length}</span>
+            </div>
+          </header>
 
-      {/* Task Cards List */}
-      {pagination.pagedItems.length > 0 ? (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-          {pagination.pagedItems.map((task) => (
-            <TaskItem
-              key={task.id}
-              task={task}
-              autoExpand={task.id === createdTaskId}
-              machineName={machines.find((machine) => machine.id === task.machineId)?.name ?? task.machineId}
+          <div className="pane-scroll">
+            {pagination.pagedItems.length > 0 ? (
+              <div className="feed-list">
+                {pagination.pagedItems.map((task) => {
+                  const isActive = task.id === selectedTask?.id
+                  const terminal = isTaskTerminal(task.status)
+                  const progressPercent = task.progressPercent == null ? null : Math.max(0, Math.min(100, task.progressPercent))
+                  const summary = summarizeTaskCommand(task)
+                  return (
+                    <button
+                      key={task.id}
+                      type="button"
+                      className={`feed-item ${isActive ? 'active' : ''}`}
+                      aria-current={isActive ? 'true' : undefined}
+                      onClick={() => setSelectedTaskId(task.id)}
+                    >
+                      <div className="feed-item-top">
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                          <span className="tag-badge accent">{task.kind}</span>
+                          <span className="feed-item-title">{machineNames[task.machineId] ?? task.machineId}</span>
+                        </div>
+                        <StatusBadge
+                          label={getTaskStatusLabel(task.status)}
+                          tone={getTaskTone(task.status)}
+                          pulse={!terminal}
+                        />
+                      </div>
+
+                      <div className="feed-item-sub font-mono" title={summary}>
+                        {summary}
+                      </div>
+
+                      {!terminal && progressPercent != null && (
+                        <div className="progress-rail" style={{ height: 4 }}>
+                          <div className="progress-fill" style={{ width: `${progressPercent}%` }} />
+                        </div>
+                      )}
+
+                      <div className="feed-item-meta tabular">
+                        <span className="font-mono">{task.id.slice(0, 14)} · {formatBytes(task.outputBytes)}</span>
+                        <span>{formatTime(task.createdAt)}</span>
+                      </div>
+                    </button>
+                  )
+                })}
+              </div>
+            ) : (
+              <EmptyState
+                title="暂无匹配的任务记录"
+                description="下发命令、桌面或浏览器任务后，这里将实时追踪进度与控制台输出"
+                action={{ label: '新建执行任务', onClick: () => setComposerOpen(true) }}
+              />
+            )}
+          </div>
+
+          <div className="pane-footer">
+            <PaginationBar
+              currentPage={pagination.currentPage}
+              totalPages={pagination.totalPages}
+              totalItems={pagination.totalItems}
+              startIndex={pagination.startIndex}
+              endIndex={pagination.endIndex}
+              pageSize={pagination.pageSize}
+              onPageChange={pagination.goToPage}
+              serverHasMore={paged.hasMore}
+              serverLoading={paged.loadingMore}
+              serverError={paged.loadError}
+              onServerLoadMore={paged.loadMore}
+              compact
+              unit="条"
+            />
+          </div>
+        </section>
+
+        {/* Right: Selected Task Inspector */}
+        <section className="glass-pane" aria-label="任务详情与实时输出">
+          {selectedTask ? (
+            <TaskInspector
+              key={selectedTask.id}
+              task={selectedTask}
+              machineName={machineNames[selectedTask.machineId] ?? selectedTask.machineId}
               token={adminToken}
               onRefresh={onRefresh}
             />
-          ))}
-        </div>
-      ) : (
-        <EmptyState
-          title="暂无匹配的任务记录"
-          description="任务一旦下发，这里将实时追踪执行进度、耗时与控制台输出"
-          action={{ label: '新建执行任务', onClick: () => setShowComposer(true) }}
-        />
-      )}
+          ) : (
+            <EmptyState
+              title="选择一条任务查看输出"
+              description="在左侧列表中点击任意任务，右侧将实时跟随终端回显、原始请求与生成工件"
+            />
+          )}
+        </section>
+      </div>
 
-      {/* Unified Apple/Stripe Pagination */}
-      <PaginationBar
-        currentPage={pagination.currentPage}
-        totalPages={pagination.totalPages}
-        totalItems={pagination.totalItems}
-        startIndex={pagination.startIndex}
-        endIndex={pagination.endIndex}
-        pageSize={pagination.pageSize}
-        onPageChange={pagination.goToPage}
-        onPageSizeChange={pagination.setPageSize}
-        pageSizeOptions={[10, 20, 50]}
-        serverHasMore={paged.hasMore}
-        serverLoading={paged.loadingMore}
-        serverError={paged.loadError}
-        onServerLoadMore={paged.loadMore}
-        unit="个任务"
+      {/* Liquid Glass Task Composer Modal */}
+      <TaskComposerDialog
+        open={composerOpen}
+        machines={machines}
+        token={adminToken}
+        initialMachineId={initialMachineId}
+        onClose={() => setComposerOpen(false)}
+        onCreated={(task) => {
+          setSelectedTaskId(task.id)
+          setStatusFilter('all')
+          setKindFilter('all')
+          pagination.goToPage(1)
+          setComposerOpen(false)
+          onRefresh()
+        }}
       />
     </div>
   )
 }
 
-function TaskComposer({
+function summarizeTaskCommand(task: Task): string {
+  const readable = commandForDisplay(task.command || task.kind)
+  if (task.kind === 'files' && task.command) {
+    try {
+      const request = JSON.parse(task.command)
+      return `${request.operation}: ${request.path || '磁盘与根目录'}${request.destination_path ? ` → ${request.destination_path}` : ''}`
+    } catch {
+      /* Fallback to readable command string. */
+    }
+  }
+  return readable
+}
+
+function TaskInspector({
+  task: listedTask,
+  machineName,
+  token,
+  onRefresh,
+}: {
+  task: Task
+  machineName: string
+  token: string
+  onRefresh: () => void
+}) {
+  const notify = useToast()
+  const [tab, setTab] = useState<'output' | 'command' | 'artifact'>('output')
+  const [canceling, setCanceling] = useState(false)
+  const [showOriginalCommand, setShowOriginalCommand] = useState(false)
+  const [outputEncoding, setOutputEncoding] = useState('auto')
+  const logs = useTaskOutput(token, listedTask, true, outputEncoding)
+  const task = logs.task
+
+  const [artifactUrl, setArtifactUrl] = useState('')
+  const [artifactMime, setArtifactMime] = useState(task.artifactMime ?? '')
+  const [artifactSha256, setArtifactSha256] = useState(task.artifactSha256 ?? '')
+  const [artifactBytes, setArtifactBytes] = useState(task.artifactBytes)
+  const [artifactText, setArtifactText] = useState<string | null>(null)
+  const [loadingArtifact, setLoadingArtifact] = useState(false)
+
+  useEffect(() => () => {
+    if (artifactUrl) URL.revokeObjectURL(artifactUrl)
+  }, [artifactUrl])
+
+  const readableCommand = useMemo(() => {
+    const decoded = commandForDisplay(task.command || task.kind)
+    if (task.kind === 'files' && task.command) {
+      try {
+        return JSON.stringify(JSON.parse(task.command), null, 2)
+      } catch {
+        /* Fallback to decoded text. */
+      }
+    }
+    return decoded
+  }, [task.command, task.kind])
+
+  const hasEscapes = readableCommand !== (task.command || task.kind)
+  const terminal = isTaskTerminal(task.status)
+  const hasArtifact = task.artifactBytes > 0 || Boolean(task.artifactSha256) || Boolean(task.artifactMime)
+  const progressPercent = task.progressPercent == null ? null : Math.max(0, Math.min(100, task.progressPercent))
+
+  const loadArtifact = async () => {
+    setLoadingArtifact(true)
+    try {
+      const res = await readTaskArtifact(token, task.id)
+      const nextUrl = URL.createObjectURL(res.blob)
+      const nextMime = res.mimeType || task.artifactMime || 'application/octet-stream'
+      setArtifactMime(nextMime)
+      setArtifactSha256(res.sha256 || task.artifactSha256 || '')
+      setArtifactBytes(res.blob.size)
+      setArtifactText(null)
+      if (nextMime.toLowerCase().startsWith('text/') && res.blob.size <= 512 * 1024) {
+        setArtifactText(await res.blob.text())
+      }
+      setArtifactUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev)
+        return nextUrl
+      })
+      setTab('artifact')
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '读取工件失败', 'error')
+    } finally {
+      setLoadingArtifact(false)
+    }
+  }
+
+  const cancel = async () => {
+    if (!window.confirm('确认中断并取消该任务吗？')) return
+    setCanceling(true)
+    try {
+      await cancelTask(token, task.id)
+      notify('已提交任务取消请求', 'success')
+      onRefresh()
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '取消任务失败', 'error')
+    } finally {
+      setCanceling(false)
+    }
+  }
+
+  return (
+    <>
+      <header className="pane-header" style={{ flexWrap: 'wrap' }}>
+        <div className="pane-title-group">
+          <span className="font-mono" style={{ fontWeight: 700, color: 'var(--text-primary)' }}>{task.id}</span>
+          <CopyButton text={task.id} label="" size="sm" />
+          <StatusBadge label={getTaskStatusLabel(task.status)} tone={getTaskTone(task.status)} pulse={!terminal} />
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+          <div className="segmented-group" role="tablist" aria-label="任务详情视图">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === 'output'}
+              className={`segmented-btn ${tab === 'output' ? 'active' : ''}`}
+              onClick={() => setTab('output')}
+            >
+              实时输出
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === 'command'}
+              className={`segmented-btn ${tab === 'command' ? 'active' : ''}`}
+              onClick={() => setTab('command')}
+            >
+              {task.kind === 'command' ? '命令' : '请求'}
+            </button>
+            {hasArtifact && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab === 'artifact'}
+                className={`segmented-btn ${tab === 'artifact' ? 'active' : ''}`}
+                onClick={() => {
+                  if (!artifactUrl) void loadArtifact()
+                  else setTab('artifact')
+                }}
+              >
+                工件
+              </button>
+            )}
+          </div>
+
+          {!terminal && (
+            <button type="button" className="btn btn-danger btn-xs" onClick={cancel} disabled={canceling}>
+              {canceling ? '取消中…' : '取消'}
+            </button>
+          )}
+        </div>
+      </header>
+
+      {/* Compact Meta Strip */}
+      <div
+        style={{
+          flex: '0 0 auto',
+          display: 'flex',
+          alignItems: 'center',
+          gap: 12,
+          flexWrap: 'wrap',
+          padding: '7px 14px',
+          borderBottom: '1px solid var(--glass-border-subtle)',
+          fontSize: '11.5px',
+          color: 'var(--text-secondary)',
+        }}
+      >
+        <span>节点：<strong style={{ color: 'var(--text-primary)' }}>{machineName}</strong></span>
+        <span>类型：<strong style={{ color: 'var(--text-primary)' }}>{task.kind}</strong></span>
+        <span className="tabular">投递：第 {task.attempt} 次</span>
+        <span className="tabular">输出：{formatBytes(task.outputBytes)}</span>
+        {task.exitCode != null && (
+          <span className="tabular">
+            退出码：<strong style={{ color: task.exitCode === 0 ? 'var(--accent-emerald)' : 'var(--accent-rose)' }}>{task.exitCode}</strong>
+          </span>
+        )}
+        {task.cwd && <span className="font-mono" style={{ fontSize: '11px' }}>目录：{task.cwd}</span>}
+        {task.progressPhase && (
+          <span style={{ color: 'var(--accent-primary)' }}>
+            {task.progressPhase}
+            {task.progressMessage ? ` · ${task.progressMessage}` : ''}
+            {progressPercent != null ? ` (${progressPercent}%)` : ''}
+          </span>
+        )}
+      </div>
+
+      {/* Tab Body Filling Remaining Viewport Height */}
+      <div className="pane-body" style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', gap: 10, overflow: 'hidden' }}>
+        {tab === 'output' && (
+          <>
+            <TerminalOutput
+              title={task.kind === 'command' ? '命令输出 (UTF-8)' : '任务输出'}
+              content={logs.output}
+              error={logs.error}
+              loading={logs.loading}
+              live={logs.live}
+              receivedAt={logs.receivedAt}
+              onRefresh={logs.refresh}
+              onLoadMore={logs.loadMore}
+              hasMore={logs.more && !logs.live}
+              encoding={outputEncoding}
+              onEncodingChange={setOutputEncoding}
+            />
+            {logs.cropped && (
+              <div className="pane-subtitle">日志较长，当前显示最新部分。任务完成后可点击「刷新」从头读取。</div>
+            )}
+            {task.outputTruncated && (
+              <div className="callout warning">
+                <AlertCircleIcon size={15} />
+                <span>输出已被 Agent 有界截断，超出大小保护限制。</span>
+              </div>
+            )}
+          </>
+        )}
+
+        {tab === 'command' && (
+          <div className="pane-scroll" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <div className="command-view-toolbar">
+              <strong style={{ fontSize: 12.5 }}>
+                {task.kind === 'command' ? '命令' : '请求'} · {hasEscapes && !showOriginalCommand ? '可读显示' : '原文'}
+              </strong>
+              <div>
+                {hasEscapes && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-xs"
+                    aria-pressed={showOriginalCommand}
+                    onClick={() => setShowOriginalCommand((value) => !value)}
+                  >
+                    {showOriginalCommand ? '显示可读文本' : '显示原文'}
+                  </button>
+                )}
+                <CopyButton
+                  text={task.command || task.kind}
+                  label={task.kind === 'command' ? '复制原始命令' : '复制原始请求'}
+                  size="sm"
+                />
+              </div>
+            </div>
+            {hasEscapes && !showOriginalCommand && (
+              <p className="command-view-hint">可读显示仅用于查看；复制将保留原始转义命令。</p>
+            )}
+            <pre className="code-surface" data-command-view={showOriginalCommand ? 'original' : 'readable'}>
+              {showOriginalCommand ? task.command || task.kind : readableCommand}
+            </pre>
+            {task.error && (
+              <div className="callout warning">
+                <AlertCircleIcon size={15} />
+                <span>错误信息：{task.error}</span>
+              </div>
+            )}
+          </div>
+        )}
+
+        {tab === 'artifact' && (
+          <div className="pane-scroll" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            {loadingArtifact ? (
+              <EmptyState title="正在读取工件…" description="正在从 Center 对象存储拉取任务工件" />
+            ) : artifactUrl ? (
+              <>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <FileCodeIcon size={15} style={{ color: 'var(--accent-primary)' }} />
+                    <span className="tag-badge">{artifactMime}</span>
+                    <span className="font-mono tabular">{formatBytes(artifactBytes)}</span>
+                  </div>
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <button type="button" className="btn btn-secondary btn-xs" onClick={() => void loadArtifact()}>
+                      重新读取
+                    </button>
+                    <a href={artifactUrl} download={`${task.id}-artifact`} className="btn btn-primary btn-xs">
+                      <DownloadIcon size={12} />
+                      <span>下载工件</span>
+                    </a>
+                  </div>
+                </div>
+                {artifactSha256 && (
+                  <div className="pane-subtitle font-mono">SHA-256: {artifactSha256}</div>
+                )}
+                <div className="code-surface" style={{ padding: 10 }}>
+                  {artifactMime.toLowerCase().startsWith('image/') && (
+                    <img
+                      src={artifactUrl}
+                      alt={`任务 ${task.id} 工件`}
+                      style={{ maxWidth: '100%', maxHeight: '46vh', display: 'block', margin: '0 auto', borderRadius: 8 }}
+                    />
+                  )}
+                  {artifactMime.toLowerCase() === 'application/pdf' && (
+                    <iframe
+                      src={artifactUrl}
+                      title={`任务 ${task.id} PDF`}
+                      style={{ width: '100%', height: '48vh', border: 0, borderRadius: 8 }}
+                    />
+                  )}
+                  {artifactMime.toLowerCase().startsWith('audio/') && (
+                    <audio controls src={artifactUrl} style={{ width: '100%' }} />
+                  )}
+                  {artifactMime.toLowerCase().startsWith('video/') && (
+                    <video controls src={artifactUrl} style={{ maxWidth: '100%', maxHeight: '44vh', display: 'block', margin: '0 auto' }} />
+                  )}
+                  {artifactText !== null && (
+                    <pre style={{ margin: 0, whiteSpace: 'pre-wrap' }}>{artifactText || '(空文本文件)'}</pre>
+                  )}
+                </div>
+              </>
+            ) : (
+              <EmptyState
+                title="尚未加载工件预览"
+                description="点击下方按钮从 Center 安全加载该任务生成的工件"
+                action={{ label: '读取工件', onClick: () => void loadArtifact() }}
+              />
+            )}
+          </div>
+        )}
+      </div>
+    </>
+  )
+}
+
+function TaskComposerDialog({
+  open,
   machines,
   token,
+  initialMachineId,
+  onClose,
   onCreated,
 }: {
+  open: boolean
   machines: Machine[]
   token: string
+  initialMachineId: string
+  onClose: () => void
   onCreated: (task: Task) => void
 }) {
   const notify = useToast()
   const [kind, setKind] = useState<'command' | 'desktop' | 'browser'>('command')
-  const eligibleMachines = machines.filter((m) => m.online && m.capabilities.includes(kind))
-  const [machineId, setMachineId] = useState(eligibleMachines[0]?.id ?? '')
+  const eligibleMachines = useMemo(
+    () => machines.filter((m) => m.online && m.capabilities.includes(kind)),
+    [machines, kind],
+  )
+  const [machineId, setMachineId] = useState(initialMachineId || eligibleMachines[0]?.id || '')
   const selectedMachineIsEligible = eligibleMachines.some((machine) => machine.id === machineId)
 
   useEffect(() => {
-    if (!selectedMachineIsEligible) {
+    if (initialMachineId && eligibleMachines.some((m) => m.id === initialMachineId)) {
+      setMachineId(initialMachineId)
+    } else if (!selectedMachineIsEligible) {
       setMachineId(eligibleMachines[0]?.id ?? '')
     }
-  }, [machineId, selectedMachineIsEligible, eligibleMachines])
+  }, [initialMachineId, machineId, selectedMachineIsEligible, eligibleMachines])
 
   const [command, setCommand] = useState('')
   const [cwd, setCwd] = useState('')
   const [timeout, setTimeoutValue] = useState('120')
-  const [idempotencyKey, setIdempotencyKey] = useState(`console-task-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`)
+  const [idempotencyKey, setIdempotencyKey] = useState(() => `console-task-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`)
 
-  // Desktop specific parameters
   const [desktopOperation, setDesktopOperation] = useState('screenshot')
   const [desktopExecutable, setDesktopExecutable] = useState('')
   const [desktopArgs, setDesktopArgs] = useState('')
@@ -226,15 +651,13 @@ function TaskComposer({
   const [desktopY, setDesktopY] = useState('')
   const [desktopX2, setDesktopX2] = useState('')
   const [desktopY2, setDesktopY2] = useState('')
-  const [desktopScreen, setDesktopScreen] = useState('')
   const [desktopWindowTitle, setDesktopWindowTitle] = useState('')
-
   const [submitting, setSubmitting] = useState(false)
 
-  const parseNumber = (val: string) => (val !== '' && !isNaN(Number(val)) ? Number(val) : undefined)
+  const parseNumber = (val: string) => (val !== '' && !Number.isNaN(Number(val)) ? Number(val) : undefined)
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault()
+  const handleSubmit = async (event: React.FormEvent) => {
+    event.preventDefault()
     if (!token.trim()) {
       notify('请在系统设置中配置 Admin Token', 'warning')
       return
@@ -253,7 +676,7 @@ function TaskComposer({
         return
       }
       if (desktopOperation === 'key' && !desktopText.trim()) {
-        notify('模拟按键操作需要填写键位名称（如 Return, Tab, BackSpace, Control_L+c 等）', 'warning')
+        notify('模拟按键操作需要填写键位名称', 'warning')
         return
       }
       if (desktopOperation === 'type' && !desktopText) {
@@ -265,7 +688,7 @@ function TaskComposer({
         return
       }
       if (['drag', 'screenshot_region'].includes(desktopOperation) && (desktopX === '' || desktopY === '' || desktopX2 === '' || desktopY2 === '')) {
-        notify(`${desktopOperation} 需要填写起始 (X, Y) 与目标 (X2, Y2) 坐标`, 'warning')
+        notify(`${desktopOperation} 需要填写起始与目标坐标`, 'warning')
         return
       }
       if (desktopOperation === 'focus' && !desktopWindowTitle.trim()) {
@@ -302,7 +725,6 @@ function TaskComposer({
           y: parseNumber(desktopY),
           x2: parseNumber(desktopX2),
           y2: parseNumber(desktopY2),
-          screen: parseNumber(desktopScreen),
           window_title: desktopWindowTitle.trim() || undefined,
         }
       } else {
@@ -322,88 +744,111 @@ function TaskComposer({
   }
 
   return (
-    <div className="card" style={{ padding: '24px', marginBottom: '24px', background: 'var(--bg-elevated)' }}>
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '16px' }}>
-        <div>
-          <h3 style={{ margin: 0, fontSize: '16px', fontWeight: 700, color: '#fff' }}>
-            创建后台异步任务 (Async Dispatch)
-          </h3>
-          <span style={{ fontSize: '11px', color: 'var(--text-tertiary)' }}>
-            提交后写入 Center 队列，Agent 将在目标工作目录下执行并回传有界输出与工件
-          </span>
-        </div>
-      </div>
-
-      <form onSubmit={handleSubmit}>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 260px), 1fr))', gap: '16px', marginBottom: '16px' }}>
+    <GlassDialog
+      open={open}
+      title="新建后台执行任务"
+      subtitle="提交后写入 Center 队列，Agent 实时回传 UTF-8 有界输出与工件"
+      wide
+      busy={submitting}
+      onClose={onClose}
+      footer={
+        <>
+          <button type="button" className="btn btn-secondary btn-sm" disabled={submitting} onClick={onClose}>
+            取消
+          </button>
+          <button
+            type="submit"
+            form="task-composer-form"
+            className="btn btn-primary btn-sm"
+            disabled={submitting || !token || !selectedMachineIsEligible}
+          >
+            {submitting ? '提交中…' : '立即入队执行'}
+          </button>
+        </>
+      }
+    >
+      <form id="task-composer-form" onSubmit={handleSubmit}>
+        <div className="form-row-3">
           <div className="form-group">
-            <label className="form-label">任务类型</label>
+            <label className="form-label" htmlFor="task-kind">任务类型</label>
             <select
+              id="task-kind"
               className="form-select"
               value={kind}
-              onChange={(e) => {
-                setKind(e.target.value as any)
+              onChange={(event) => {
+                setKind(event.target.value as 'command' | 'desktop' | 'browser')
                 setCommand('')
               }}
             >
-              <option value="command">Command · 命令行终端</option>
-              <option value="desktop">Desktop · 桌面控制/会话</option>
-              <option value="browser">Browser · 本地浏览器适配器</option>
+              <option value="command">Command · 命令行</option>
+              <option value="desktop">Desktop · 桌面控制</option>
+              <option value="browser">Browser · 浏览器</option>
             </select>
           </div>
 
           <div className="form-group">
-            <label className="form-label">目标 Agent</label>
+            <label className="form-label" htmlFor="task-machine">目标 Agent</label>
             <select
+              id="task-machine"
               className="form-select"
               value={machineId}
-              onChange={(e) => {
-                setMachineId(e.target.value)
-              }}
+              onChange={(event) => setMachineId(event.target.value)}
               required
             >
-              <option value="">{eligibleMachines.length > 0 ? '选择在线 Agent 节点' : '暂无可用 Agent 节点'}</option>
+              <option value="">{eligibleMachines.length > 0 ? '选择在线 Agent' : '暂无可用 Agent'}</option>
               {eligibleMachines.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.name} · {m.os ?? 'unknown'} · 在线
-                </option>
+                <option key={m.id} value={m.id}>{m.name} · {m.os ?? 'unknown'}</option>
               ))}
             </select>
           </div>
 
           <div className="form-group">
-            <label className="form-label">超时时限 (秒)</label>
+            <label className="form-label" htmlFor="task-timeout">超时时限 (秒)</label>
             <input
+              id="task-timeout"
               type="number"
               className="form-input"
               value={timeout}
-              onChange={(e) => setTimeoutValue(e.target.value)}
+              onChange={(event) => setTimeoutValue(event.target.value)}
               min={1}
             />
           </div>
-
         </div>
 
-        <div className="form-group">
-          <label className="form-label">工作目录 (CWD · 可选)</label>
-          <input
-            type="text"
-            className="form-input font-mono"
-            placeholder="例如 /opt/app 或 C:\apps；留空使用 Agent 默认目录"
-            value={cwd}
-            onChange={(e) => setCwd(e.target.value)}
-          />
+        <div className="form-row">
+          <div className="form-group">
+            <label className="form-label" htmlFor="task-cwd">工作目录 (可选)</label>
+            <input
+              id="task-cwd"
+              type="text"
+              className="form-input font-mono"
+              placeholder="/opt/app 或 C:\apps"
+              value={cwd}
+              onChange={(event) => setCwd(event.target.value)}
+            />
+          </div>
+
+          <div className="form-group">
+            <label className="form-label" htmlFor="task-idem">任务幂等键</label>
+            <input
+              id="task-idem"
+              type="text"
+              className="form-input font-mono"
+              value={idempotencyKey}
+              onChange={(event) => setIdempotencyKey(event.target.value)}
+            />
+          </div>
         </div>
 
-        {/* Desktop Controls */}
         {kind === 'desktop' ? (
-          <div style={{ padding: '16px', borderRadius: 'var(--radius-md)', background: 'var(--bg-subtle)', border: '1px solid var(--border-subtle)', marginBottom: '16px' }}>
+          <div className="glass-subcard" style={{ marginTop: 4 }}>
             <div className="form-group">
-              <label className="form-label">桌面操作类型 (Desktop Operation)</label>
+              <label className="form-label" htmlFor="desktop-op">桌面操作类型</label>
               <select
+                id="desktop-op"
                 className="form-select"
                 value={desktopOperation}
-                onChange={(e) => setDesktopOperation(e.target.value)}
+                onChange={(event) => setDesktopOperation(event.target.value)}
               >
                 <option value="screenshot">screenshot · 屏幕截屏</option>
                 <option value="screens">screens · 枚举显示器</option>
@@ -426,9 +871,9 @@ function TaskComposer({
                   <input
                     type="text"
                     className="form-input font-mono"
-                    placeholder="例如: notepad.exe 或 /usr/bin/gedit"
+                    placeholder="notepad.exe 或 /usr/bin/gedit"
                     value={desktopExecutable}
-                    onChange={(e) => setDesktopExecutable(e.target.value)}
+                    onChange={(event) => setDesktopExecutable(event.target.value)}
                   />
                 </div>
                 <div className="form-group">
@@ -437,7 +882,7 @@ function TaskComposer({
                     className="form-textarea font-mono"
                     rows={2}
                     value={desktopArgs}
-                    onChange={(e) => setDesktopArgs(e.target.value)}
+                    onChange={(event) => setDesktopArgs(event.target.value)}
                   />
                 </div>
               </>
@@ -450,49 +895,49 @@ function TaskComposer({
                   className="form-textarea"
                   rows={2}
                   value={desktopText}
-                  onChange={(e) => setDesktopText(e.target.value)}
+                  onChange={(event) => setDesktopText(event.target.value)}
                 />
               </div>
             )}
 
             {['click', 'drag'].includes(desktopOperation) && (
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+              <div className="form-row">
                 <div className="form-group">
                   <label className="form-label">坐标 X</label>
-                  <input type="number" className="form-input" value={desktopX} onChange={(e) => setDesktopX(e.target.value)} />
+                  <input type="number" className="form-input" value={desktopX} onChange={(event) => setDesktopX(event.target.value)} />
                 </div>
                 <div className="form-group">
                   <label className="form-label">坐标 Y</label>
-                  <input type="number" className="form-input" value={desktopY} onChange={(e) => setDesktopY(e.target.value)} />
+                  <input type="number" className="form-input" value={desktopY} onChange={(event) => setDesktopY(event.target.value)} />
                 </div>
               </div>
             )}
 
             {desktopOperation === 'drag' && (
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+              <div className="form-row">
                 <div className="form-group">
                   <label className="form-label">目标坐标 X2</label>
-                  <input type="number" className="form-input" value={desktopX2} onChange={(e) => setDesktopX2(e.target.value)} />
+                  <input type="number" className="form-input" value={desktopX2} onChange={(event) => setDesktopX2(event.target.value)} />
                 </div>
                 <div className="form-group">
                   <label className="form-label">目标坐标 Y2</label>
-                  <input type="number" className="form-input" value={desktopY2} onChange={(e) => setDesktopY2(e.target.value)} />
+                  <input type="number" className="form-input" value={desktopY2} onChange={(event) => setDesktopY2(event.target.value)} />
                 </div>
               </div>
             )}
 
             {desktopOperation === 'key' && (
               <div className="form-group">
-                <label className="form-label" style={{ display: 'flex', justifyContent: 'space-between' }}>
-                  <span>按键名称或组合 (Key Name)</span>
-                  <span style={{ color: 'var(--accent-rose)', fontSize: '11px' }}>* 必填</span>
+                <label className="form-label">
+                  <span>按键名称或组合</span>
+                  <span style={{ color: 'var(--accent-rose)' }}>必填</span>
                 </label>
                 <input
                   type="text"
                   className="form-input font-mono"
-                  placeholder="例如 Return, Tab, BackSpace, Escape, Control_L+c"
+                  placeholder="Return, Tab, Escape, Control_L+c"
                   value={desktopText}
-                  onChange={(e) => setDesktopText(e.target.value)}
+                  onChange={(event) => setDesktopText(event.target.value)}
                   required
                 />
               </div>
@@ -504,404 +949,30 @@ function TaskComposer({
                 <input
                   type="text"
                   className="form-input"
-                  placeholder="例如 Chrome 或 Terminal"
+                  placeholder="Chrome 或 Terminal"
                   value={desktopWindowTitle}
-                  onChange={(e) => setDesktopWindowTitle(e.target.value)}
+                  onChange={(event) => setDesktopWindowTitle(event.target.value)}
                 />
               </div>
             )}
           </div>
         ) : (
           <div className="form-group">
-            <label className="form-label">{kind === 'browser' ? 'Browser Adapter 请求 JSON' : '执行 Shell 命令行'}</label>
+            <label className="form-label" htmlFor="task-command">
+              {kind === 'browser' ? 'Browser Adapter 请求 JSON' : '执行 Shell 命令行'}
+            </label>
             <textarea
+              id="task-command"
               className="form-textarea font-mono"
               rows={3}
               placeholder={kind === 'browser' ? '{"operation":"snapshot"}' : '例如：git status --short 或 pnpm test'}
               value={command}
-              onChange={(e) => setCommand(e.target.value)}
+              onChange={(event) => setCommand(event.target.value)}
               required
             />
           </div>
         )}
-
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap', marginTop: '16px' }}>
-          <div className="form-group" style={{ flex: '1 1 240px', margin: 0 }}>
-            <label className="form-label">任务幂等键 (Idempotency Key)</label>
-            <input
-              type="text"
-              className="form-input font-mono"
-              style={{ fontSize: '11px' }}
-              value={idempotencyKey}
-              onChange={(e) => setIdempotencyKey(e.target.value)}
-            />
-          </div>
-
-          <button
-            type="submit"
-            className="btn btn-primary"
-            style={{ height: '38px', alignSelf: 'flex-end' }}
-            disabled={submitting || !token || !selectedMachineIsEligible}
-          >
-            {submitting ? '提交中...' : '立即入队执行'}
-          </button>
-        </div>
       </form>
-    </div>
-  )
-}
-
-function TaskItem({
-  task: listedTask,
-  autoExpand,
-  machineName,
-  token,
-  onRefresh,
-}: {
-  task: Task
-  autoExpand: boolean
-  machineName: string
-  token: string
-  onRefresh: () => void
-}) {
-  const notify = useToast()
-  const [canceling, setCanceling] = useState(false)
-  const [expanded, setExpanded] = useState(autoExpand)
-  const [showOriginalCommand, setShowOriginalCommand] = useState(false)
-  const [outputEncoding, setOutputEncoding] = useState('auto')
-  const logs = useTaskOutput(token, listedTask, expanded, outputEncoding)
-  const task = logs.task
-  const { readableCommand, requestSummary } = useMemo(() => {
-    const readableCommand = commandForDisplay(task.command || task.kind)
-    if (task.kind === 'files' && task.command) try {
-      const request = JSON.parse(task.command)
-      return { readableCommand: JSON.stringify(request, null, 2), requestSummary: `${request.operation}: ${request.path || '磁盘与根目录'}${request.destination_path ? ` → ${request.destination_path}` : ''}` }
-    } catch { /* Keep the original request readable if old metadata is incomplete. */ }
-    return { readableCommand, requestSummary: readableCommand }
-  }, [task.command, task.kind])
-  const hasEscapes = readableCommand !== (task.command || task.kind)
-
-  useEffect(() => {
-    if (autoExpand) setExpanded(true)
-  }, [autoExpand])
-
-  // Artifact Preview States
-  const [artifactUrl, setArtifactUrl] = useState('')
-  const [artifactMime, setArtifactMime] = useState(task.artifactMime ?? '')
-  const [artifactSha256, setArtifactSha256] = useState(task.artifactSha256 ?? '')
-  const [artifactBytes, setArtifactBytes] = useState(task.artifactBytes)
-  const [artifactText, setArtifactText] = useState<string | null>(null)
-  const [loadingArtifact, setLoadingArtifact] = useState(false)
-
-  const terminal = ['completed', 'failed', 'canceled', 'succeeded'].includes(task.status)
-  const progressPercent = task.progressPercent == null ? null : Math.max(0, Math.min(100, task.progressPercent))
-
-  useEffect(() => () => {
-    if (artifactUrl) URL.revokeObjectURL(artifactUrl)
-  }, [artifactUrl])
-
-  const loadArtifact = async () => {
-    setLoadingArtifact(true)
-    try {
-      const res = await readTaskArtifact(token, task.id)
-      const nextUrl = URL.createObjectURL(res.blob)
-      const nextMime = res.mimeType || task.artifactMime || 'application/octet-stream'
-      setArtifactMime(nextMime)
-      setArtifactSha256(res.sha256 || task.artifactSha256 || '')
-      setArtifactBytes(res.blob.size)
-      setArtifactText(null)
-      if (nextMime.toLowerCase().startsWith('text/') && res.blob.size <= 512 * 1024) {
-        setArtifactText(await res.blob.text())
-      }
-      setArtifactUrl((prev) => {
-        if (prev) URL.revokeObjectURL(prev)
-        return nextUrl
-      })
-      setExpanded(true)
-    } catch (err) {
-      notify(err instanceof Error ? err.message : '读取工件失败', 'error')
-    } finally {
-      setLoadingArtifact(false)
-    }
-  }
-
-  const cancel = async () => {
-    if (!window.confirm('确认中断并取消该任务吗？')) return
-    setCanceling(true)
-    try {
-      await cancelTask(token, task.id)
-      notify('已提交任务取消请求', 'success')
-      onRefresh()
-    } catch (err) {
-      notify(err instanceof Error ? err.message : '取消任务失败', 'error')
-    } finally {
-      setCanceling(false)
-    }
-  }
-
-  const tone: StatusTone =
-    task.status === 'completed' || task.status === 'succeeded'
-      ? 'good'
-      : task.status === 'failed'
-      ? 'danger'
-      : !terminal
-      ? 'info'
-      : 'muted'
-
-  const hasArtifact = task.artifactBytes > 0 || Boolean(task.artifactSha256) || Boolean(task.artifactMime)
-
-  return (
-    <div className="card" style={{ padding: 0 }}>
-      {/* Summary Header */}
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          padding: '16px 20px',
-          cursor: 'pointer',
-          background: expanded ? 'rgba(255, 255, 255, 0.02)' : 'transparent',
-          borderBottom: expanded ? '1px solid var(--border-subtle)' : 'none',
-          flexWrap: 'wrap',
-          gap: '12px',
-        }}
-        onClick={() => {
-          setExpanded(!expanded)
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0 }}>
-          <div style={{ color: 'var(--text-tertiary)' }}>
-            {expanded ? <ChevronDownIcon size={16} /> : <ChevronRightIcon size={16} />}
-          </div>
-
-          <div
-            style={{
-              width: '32px',
-              height: '32px',
-              borderRadius: 'var(--radius-sm)',
-              background: 'rgba(99, 102, 241, 0.1)',
-              border: '1px solid rgba(99, 102, 241, 0.2)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              color: 'var(--accent-sky)',
-            }}
-          >
-            <TerminalIcon size={15} />
-          </div>
-
-          <div style={{ minWidth: 0 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-              <span className="font-mono" style={{ color: '#fff', fontWeight: 600 }}>
-                {task.id}
-              </span>
-              <span className="tag-badge">{task.kind}</span>
-              <span style={{ fontSize: '11px', color: 'var(--text-tertiary)' }}>
-                {machineName}
-              </span>
-            </div>
-
-            <div
-              className="font-mono"
-              style={{
-                fontSize: '11px',
-                color: 'var(--text-secondary)',
-                marginTop: '3px',
-                maxWidth: '600px',
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                whiteSpace: 'nowrap',
-              }}
-            >
-              {requestSummary}
-            </div>
-
-            {/* Real Progress Phase Bar */}
-            {!terminal && task.progressPhase && (
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '6px', fontSize: '11px', color: 'var(--accent-sky)' }}>
-                <span>{task.progressPhase}{task.progressMessage ? ` · ${task.progressMessage}` : ''}{task.progressCurrent != null && task.progressTotal != null ? ` · ${task.progressCurrent}/${task.progressTotal}${task.progressUnit ? ` ${task.progressUnit}` : ''}` : ''}</span>
-                {progressPercent != null && (
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', width: '120px' }}>
-                    <div className="progress-rail" style={{ height: '4px' }}>
-                      <div className="progress-fill" style={{ width: `${progressPercent}%` }} />
-                    </div>
-                    <strong style={{ fontSize: '10px' }}>{progressPercent}%</strong>
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-        </div>
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }} onClick={(e) => e.stopPropagation()}>
-          <StatusBadge label={task.status} tone={tone} pulse={!terminal} />
-
-          <span className="font-mono" style={{ fontSize: '11px', color: 'var(--text-tertiary)' }}>
-            第 {task.attempt} 次投递 · {task.outputBytes} B
-          </span>
-
-          <div style={{ display: 'flex', gap: '6px' }}>
-            {!terminal && (
-              <button
-                type="button"
-                className="btn btn-danger btn-sm"
-                onClick={cancel}
-                disabled={canceling}
-              >
-                {canceling ? '取消中...' : '取消'}
-              </button>
-            )}
-
-            {hasArtifact && (
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                onClick={() => void loadArtifact()}
-                disabled={loadingArtifact}
-              >
-                {loadingArtifact ? '读取中...' : artifactUrl ? '重新读取工件' : '查看工件'}
-              </button>
-            )}
-
-            <CopyButton text={task.id} label="" size="sm" />
-          </div>
-        </div>
-      </div>
-
-      {/* Expanded Logs & Artifact Section */}
-      {expanded && (
-        <div style={{ padding: '16px 20px', background: 'var(--bg-subtle)' }}>
-          <div style={{ marginBottom: '12px', fontSize: '12px', color: 'var(--text-secondary)' }}>
-            <div className="command-view-toolbar">
-              <strong>{task.kind === 'command' ? '命令' : '请求'} · {hasEscapes && !showOriginalCommand ? '可读显示' : '原文'}</strong>
-              <div>
-                {hasEscapes && <button type="button" className="btn btn-secondary btn-sm"
-                  aria-pressed={showOriginalCommand} onClick={() => setShowOriginalCommand((value) => !value)}>
-                  {showOriginalCommand ? '显示可读文本' : '显示原文'}
-                </button>}
-                <CopyButton text={task.command || task.kind} label={task.kind === 'command' ? '复制原始命令' : '复制原始请求'} size="sm" />
-              </div>
-            </div>
-            {hasEscapes && !showOriginalCommand && <p className="command-view-hint">可读显示仅用于查看；复制保留原始命令。</p>}
-            <pre className="font-mono command-text" data-command-view={showOriginalCommand ? 'original' : 'readable'}>
-              {showOriginalCommand ? task.command || task.kind : readableCommand}
-            </pre>
-            {task.cwd && <span>工作目录：{task.cwd} · </span>}
-            {task.startedAt && <span>开始：{new Date(task.startedAt).toLocaleTimeString()} · </span>}
-            {task.exitCode != null && <span>退出码：{task.exitCode}</span>}
-            {terminal && task.progressPhase && (
-              <p style={{ margin: '8px 0 0' }}>
-                宿主机最后回传：{task.progressPhase}{task.progressMessage ? ` · ${task.progressMessage}` : ''}
-                {task.progressCurrent != null && task.progressTotal != null ? ` · ${task.progressCurrent}/${task.progressTotal}${task.progressUnit ? ` ${task.progressUnit}` : ''}` : ''}
-                {progressPercent != null ? ` · ${progressPercent}%` : ''}
-              </p>
-            )}
-          </div>
-          {/* Output log */}
-          <TerminalOutput
-            title={task.kind === 'command' ? '命令输出' : '任务输出'}
-            content={logs.output}
-            error={logs.error}
-            loading={logs.loading}
-            live={logs.live}
-            receivedAt={logs.receivedAt}
-            onRefresh={logs.refresh}
-            onLoadMore={logs.loadMore}
-            hasMore={logs.more && !logs.live}
-            encoding={outputEncoding}
-            onEncodingChange={setOutputEncoding}
-          />
-
-          {logs.cropped && (
-            <div style={{ fontSize: '11px', color: 'var(--text-tertiary)', marginTop: '6px' }}>
-              日志较长，当前显示最新部分。任务完成后可点击“刷新”从头读取。
-            </div>
-          )}
-
-          {task.outputTruncated && (
-            <div style={{ fontSize: '11px', color: 'var(--accent-amber)', marginTop: '6px' }}>
-              ⚠️ 输出已被 Agent 有界截断，超出大小保护限制。
-            </div>
-          )}
-
-          {/* Artifact Preview Card */}
-          {artifactUrl && (
-            <div className="card" style={{ padding: '16px', marginTop: '16px', background: 'var(--bg-elevated)' }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '12px', flexWrap: 'wrap', gap: '8px' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <FileCodeIcon size={16} style={{ color: 'var(--accent-sky)' }} />
-                  <strong style={{ color: '#fff', fontSize: '13px' }}>任务生成工件 (Artifact)</strong>
-                  <span className="tag-badge">{artifactMime}</span>
-                  <span className="font-mono" style={{ fontSize: '11px', color: 'var(--text-tertiary)' }}>
-                    {artifactBytes} Bytes
-                  </span>
-                </div>
-
-                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                  <a
-                    href={artifactUrl}
-                    download={`${task.id}-artifact`}
-                    className="btn btn-secondary btn-sm"
-                  >
-                    下载工件
-                  </a>
-                </div>
-              </div>
-
-              {artifactSha256 && (
-                <div style={{ fontSize: '11px', color: 'var(--text-tertiary)', marginBottom: '12px' }}>
-                  SHA-256: <code className="font-mono" style={{ color: '#fff' }}>{artifactSha256}</code>
-                </div>
-              )}
-
-              {/* Media Views */}
-              <div style={{ borderRadius: 'var(--radius-md)', overflow: 'hidden', background: '#080a0f', border: '1px solid var(--border-subtle)', padding: '10px' }}>
-                {artifactMime.toLowerCase().startsWith('image/') && (
-                  <img
-                    src={artifactUrl}
-                    alt={`任务 ${task.id} 工件`}
-                    style={{ maxWidth: '100%', maxHeight: '450px', display: 'block', margin: '0 auto', borderRadius: 'var(--radius-sm)' }}
-                  />
-                )}
-
-                {artifactMime.toLowerCase() === 'application/pdf' && (
-                  <iframe
-                    src={artifactUrl}
-                    title={`任务 ${task.id} PDF`}
-                    style={{ width: '100%', height: '480px', border: 0, borderRadius: 'var(--radius-sm)' }}
-                  />
-                )}
-
-                {artifactMime.toLowerCase().startsWith('audio/') && (
-                  <audio controls src={artifactUrl} style={{ width: '100%', marginTop: '8px' }} />
-                )}
-
-                {artifactMime.toLowerCase().startsWith('video/') && (
-                  <video controls src={artifactUrl} style={{ maxWidth: '100%', maxHeight: '420px', display: 'block', margin: '0 auto' }} />
-                )}
-
-                {artifactText !== null && (
-                  <pre
-                    className="font-mono"
-                    style={{
-                      padding: '12px',
-                      color: '#cbd5e1',
-                      fontSize: '11px',
-                      lineHeight: '1.6',
-                      maxHeight: '300px',
-                      overflowY: 'auto',
-                      whiteSpace: 'pre-wrap',
-                      margin: 0,
-                    }}
-                  >
-                    {artifactText || '(空文本文件)'}
-                  </pre>
-                )}
-              </div>
-            </div>
-          )}
-        </div>
-      )}
-    </div>
+    </GlassDialog>
   )
 }

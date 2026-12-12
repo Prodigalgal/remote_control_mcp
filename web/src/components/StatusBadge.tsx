@@ -1,6 +1,19 @@
-import React from 'react'
-
-export type StatusTone = 'good' | 'success' | 'online' | 'warning' | 'amber' | 'paused' | 'danger' | 'failed' | 'error' | 'info' | 'running' | 'dispatching' | 'muted' | 'offline' | 'queued'
+export type StatusTone =
+  | 'good'
+  | 'success'
+  | 'online'
+  | 'warning'
+  | 'amber'
+  | 'paused'
+  | 'danger'
+  | 'failed'
+  | 'error'
+  | 'info'
+  | 'running'
+  | 'dispatching'
+  | 'muted'
+  | 'offline'
+  | 'queued'
 
 interface StatusBadgeProps {
   label: string
@@ -12,7 +25,7 @@ interface StatusBadgeProps {
 export function StatusBadge({ label, tone = 'muted', pulse = false, className = '' }: StatusBadgeProps) {
   return (
     <span className={`status-pill ${tone} ${className}`}>
-      {pulse ? <span className="pulse-dot" /> : <i />}
+      {pulse ? <span className="pulse-dot" aria-hidden="true" /> : <i aria-hidden="true" />}
       <span>{label}</span>
     </span>
   )
