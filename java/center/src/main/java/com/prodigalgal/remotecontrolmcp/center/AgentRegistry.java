@@ -108,7 +108,11 @@ public final class AgentRegistry {
                 }
                 var machineId = existing.map(Map.Entry::getKey)
                         .orElseGet(() -> "machine_" + UUID.randomUUID().toString().replace("-", ""));
-                agents.put(machineId, new RegisteredAgent(metadata, tokenHash, now));
+                var previous = existing.map(Map.Entry::getValue).orElse(null);
+                var registered = new RegisteredAgent(metadata, tokenHash, now,
+                        previous == null ? List.of() : previous.tags(),
+                        previous == null ? "" : previous.description());
+                agents.put(machineId, registered);
                 var result = new RegisterResponse(machineId, token);
                 signalChange();
                 return result;
@@ -248,11 +252,73 @@ public final class AgentRegistry {
         }
         var rows = jdbc.query("""
                 SELECT agent_id, machine_name, host_id, hostname, os, arch, version,
-                       default_cwd, capabilities, runtime_descriptor,
+                       default_cwd, capabilities, runtime_descriptor, tags_json, description,
                        created_at, last_seen_at
                   FROM rcm_agent WHERE agent_id = ?
                 """, ps -> ps.setString(1, machineId), (rs, rowNum) -> machineView(rs, now));
         return rows.stream().findFirst();
+    }
+
+    /** Update operator-owned semantic tags and description for AI routing and Console display. */
+    public MachineView updateMachineMetadata(String machineId, List<String> rawTags, String rawDescription) {
+        if (machineId == null || machineId.isBlank()) {
+            throw new IllegalArgumentException("machine_id is required");
+        }
+        var id = machineId.trim();
+        var tags = normalizeTags(rawTags);
+        var description = normalizeDescription(rawDescription);
+        var now = Instant.now();
+        if (jdbc == null) {
+            synchronized (agents) {
+                var agent = agents.get(id);
+                if (agent == null) throw new IllegalArgumentException("machine not found");
+                agent.updateSemanticMetadata(tags, description);
+                signalChange();
+                return agent.view(id, now);
+            }
+        }
+        var updated = jdbc.update("""
+                UPDATE rcm_agent
+                   SET tags_json = CAST(? AS jsonb), description = ?, updated_at = CURRENT_TIMESTAMP
+                 WHERE agent_id = ?
+                """, new String(JsonCodec.write(tags), StandardCharsets.UTF_8), description, id);
+        if (updated == 0) {
+            throw new IllegalArgumentException("machine not found");
+        }
+        signalChange();
+        return findMachine(id, now).orElseThrow(() -> new IllegalArgumentException("machine not found"));
+    }
+
+    static List<String> normalizeTags(List<String> rawTags) {
+        if (rawTags == null || rawTags.isEmpty()) return List.of();
+        var seen = new java.util.HashSet<String>();
+        var result = new ArrayList<String>();
+        for (var raw : rawTags) {
+            if (raw == null) continue;
+            var tag = raw.trim();
+            if (tag.isEmpty()) continue;
+            if (tag.length() > 32 || tag.chars().anyMatch(Character::isISOControl)) {
+                throw new IllegalArgumentException("each machine tag must be 1..32 non-control characters");
+            }
+            if (!seen.add(tag.toLowerCase(java.util.Locale.ROOT))) continue;
+            result.add(tag);
+            if (result.size() > 12) {
+                throw new IllegalArgumentException("at most 12 tags are allowed per machine");
+            }
+        }
+        return List.copyOf(result);
+    }
+
+    static String normalizeDescription(String rawDescription) {
+        if (rawDescription == null) return "";
+        var normalized = rawDescription.replace("\r\n", "\n").replace('\r', '\n').trim();
+        if (normalized.length() > 512) {
+            throw new IllegalArgumentException("machine description must be at most 512 characters");
+        }
+        if (normalized.chars().anyMatch(ch -> Character.isISOControl(ch) && ch != '\n' && ch != '\t')) {
+            throw new IllegalArgumentException("machine description contains unsupported control characters");
+        }
+        return normalized;
     }
 
     public List<MachineView> listMachines(int offset, int limit, Instant now) {
@@ -273,7 +339,7 @@ public final class AgentRegistry {
         }
         return List.copyOf(jdbc.query("""
                 SELECT agent_id, machine_name, host_id, hostname, os, arch, version,
-                       default_cwd, capabilities, runtime_descriptor,
+                       default_cwd, capabilities, runtime_descriptor, tags_json, description,
                        created_at, last_seen_at
                   FROM rcm_agent ORDER BY machine_name, agent_id OFFSET ? LIMIT ?
                 """, ps -> {
@@ -335,12 +401,23 @@ public final class AgentRegistry {
             throw new IllegalStateException("stored Agent runtime descriptor is invalid", failure);
         }
         var last = lastSeen == null ? null : lastSeen.toInstant();
+        List<String> tags = List.of();
+        var tagsJson = rs.getString("tags_json");
+        if (tagsJson != null && !tagsJson.isBlank()) {
+            try {
+                tags = Arrays.asList(JsonCodec.read(tagsJson.getBytes(StandardCharsets.UTF_8), String[].class));
+            } catch (RuntimeException ignored) {
+                tags = List.of();
+            }
+        }
+        var description = rs.getString("description");
         return new MachineView(
                 rs.getString("agent_id"), rs.getString("machine_name"), rs.getString("host_id"),
                 rs.getString("hostname"), rs.getString("os"), rs.getString("arch"), rs.getString("version"),
                 rs.getString("default_cwd"),
                 capabilities, created == null ? null : created.toInstant(), last,
-                last != null && now.minusSeconds(45).isBefore(last), runtime);
+                last != null && now.minusSeconds(45).isBefore(last), runtime,
+                tags, description == null ? "" : description);
     }
 
     public int size() {
@@ -443,11 +520,16 @@ public final class AgentRegistry {
         private volatile AgentMetadata metadata;
         private final byte[] tokenHash;
         private volatile Instant lastSeen;
+        private volatile List<String> tags;
+        private volatile String description;
 
-        private RegisteredAgent(AgentMetadata metadata, byte[] tokenHash, Instant lastSeen) {
+        private RegisteredAgent(AgentMetadata metadata, byte[] tokenHash, Instant lastSeen,
+                                List<String> tags, String description) {
             this.metadata = metadata;
             this.tokenHash = tokenHash;
             this.lastSeen = lastSeen;
+            this.tags = tags == null ? List.of() : List.copyOf(tags);
+            this.description = description == null ? "" : description;
         }
 
         private byte[] tokenHash() {
@@ -456,6 +538,19 @@ public final class AgentRegistry {
 
         private AgentMetadata metadata() {
             return metadata;
+        }
+
+        private List<String> tags() {
+            return tags;
+        }
+
+        private String description() {
+            return description;
+        }
+
+        private void updateSemanticMetadata(List<String> newTags, String newDescription) {
+            this.tags = newTags == null ? List.of() : List.copyOf(newTags);
+            this.description = newDescription == null ? "" : newDescription;
         }
 
         private void touch() {
@@ -475,7 +570,8 @@ public final class AgentRegistry {
         private MachineView view(String id, Instant now) {
             return new MachineView(id, metadata.name(), metadata.hostId(), metadata.hostname(), metadata.os(), metadata.arch(), metadata.version(),
                     metadata.defaultCwd(), metadata.capabilities(), lastSeen, lastSeen,
-                    lastSeen != null && now.minusSeconds(45).isBefore(lastSeen), metadata.runtime());
+                    lastSeen != null && now.minusSeconds(45).isBefore(lastSeen), metadata.runtime(),
+                    tags, description);
         }
     }
 

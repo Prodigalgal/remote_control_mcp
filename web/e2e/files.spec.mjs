@@ -1,12 +1,14 @@
 import { test, expect } from '@playwright/test'
 
-const machines = Array.from({ length: 50 }, (_, i) => ({ id: `machine-${i}`, name: `机器 ${String(i).padStart(2, '0')}`,
-  hostname: `host-${i}`, os: 'linux', arch: 'amd64', version: 'test', default_cwd: '/srv', capabilities: ['files', 'file_transfer'], online: true }))
+const baseMachines = Array.from({ length: 50 }, (_, i) => ({ id: `machine-${i}`, name: `机器 ${String(i).padStart(2, '0')}`,
+  hostname: `host-${i}`, os: 'linux', arch: 'amd64', version: 'test', default_cwd: '/srv', capabilities: ['files', 'file_transfer'],
+  tags: i === 0 ? ['主力开发机'] : [], description: i === 0 ? '默认测试开发节点' : '', online: true }))
 const entries = Array.from({ length: 55 }, (_, i) => ({ name: `中文${String(i).padStart(2, '0')}.txt`, path: `/srv/中文${String(i).padStart(2, '0')}.txt`,
   type: 'file', bytes: 100, modified_at: '2026-10-06T05:00:00Z', readable: true, writable: true }))
 
 async function setup(page) {
-  const calls = [], credentials = [], tasks = new Map(), requests = new Map(); let sequence = 0, loseResponse = false
+  const machines = baseMachines.map(m => ({ ...m, tags: [...m.tags] }))
+  const calls = [], credentials = [], metadataUpdates = [], tasks = new Map(), requests = new Map(); let sequence = 0, loseResponse = false
   let geminiState = {
     oauth_enabled: true, configured: false, source: 'none', console_configured: false, env_configured: false,
     client_id: '', secret_hint: '', redirect_uris: [], env_client_id: '', env_redirect_uris: [],
@@ -23,6 +25,16 @@ async function setup(page) {
     const json = (body, status = 200) => route.fulfill({ status, json: body }).catch(() => {})
     if (path.endsWith('/events')) { await new Promise(resolve => setTimeout(resolve, 1000)); return json({ cursor: 1, changed: false }) }
     if (path === '/api/v1/admin/machines') return json({ items: machines, has_more: false, total: 50 })
+    const metadataMatch = path.match(/^\/api\/v1\/admin\/machines\/([^/]+)\/metadata$/)
+    if (metadataMatch && request.method() === 'PUT') {
+      const target = machines.find(item => item.id === decodeURIComponent(metadataMatch[1]))
+      if (!target) return json({ error: 'machine not found' }, 404)
+      const body = request.postDataJSON()
+      target.tags = Array.isArray(body.tags) ? body.tags : []
+      target.description = typeof body.description === 'string' ? body.description : ''
+      metadataUpdates.push({ machineId: target.id, tags: [...target.tags], description: target.description })
+      return json(target)
+    }
     if (path === '/api/v1/admin/releases') return json({ items: [], available: true })
     if (path === '/api/v1/admin/oauth/gemini') {
       if (request.method() === 'GET') return json(geminiState)
@@ -81,7 +93,7 @@ async function setup(page) {
     await page.getByRole('button', { name: '文件与工件', exact: true }).click()
   }
   await page.goto('/'); await login(); await expect(page.locator('.file-table tbody tr')).toHaveCount(25)
-  return { calls, credentials, tasks, login, loseNextCreation() { loseResponse = true } }
+  return { calls, credentials, metadataUpdates, tasks, login, loseNextCreation() { loseResponse = true } }
 }
 
 test('Chinese directory pagination, machine selection and batch copy stay compact', async ({ page }, testInfo) => {
@@ -165,4 +177,24 @@ test('Gemini OAuth client can be configured, updated, rotated and disabled from 
   page.once('dialog', dialog => dialog.accept())
   await page.getByRole('button', { name: '停用', exact: true }).click()
   await expect(page.getByRole('button', { name: '保存并生成 Client ID / Secret' })).toBeVisible()
+})
+
+test('machine semantic tags and description can be edited and searched in MachinesView', async ({ page }) => {
+  const fixture = await setup(page)
+  await page.getByRole('button', { name: '机器', exact: true }).click()
+  await expect(page.getByLabel('AI 语义名片')).toBeVisible()
+  await expect(page.getByLabel('机器语义标签')).toHaveValue('主力开发机')
+  await expect(page.getByLabel('机器用途备注')).toHaveValue('默认测试开发节点')
+
+  await page.getByRole('button', { name: '+ 个人电脑' }).click()
+  await page.getByLabel('机器用途备注').fill('主力 Windows 个人电脑，桌面存有月度财务报表')
+  await page.getByRole('button', { name: '保存语义名片' }).click()
+
+  await expect(page.locator('.data-table tbody tr').first()).toContainText('个人电脑')
+  expect(fixture.metadataUpdates).toHaveLength(1)
+  expect(fixture.metadataUpdates[0]).toEqual({
+    machineId: 'machine-0',
+    tags: ['主力开发机', '个人电脑'],
+    description: '主力 Windows 个人电脑，桌面存有月度财务报表',
+  })
 })

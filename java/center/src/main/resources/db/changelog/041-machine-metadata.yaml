@@ -1,0 +1,22 @@
+databaseChangeLog:
+  - changeSet:
+      id: 041-machine-metadata
+      author: remote-connect-mcp
+      labels: agents,metadata
+      contexts: postgres
+      runInTransaction: true
+      preConditions:
+        - dbms:
+            type: postgresql
+      changes:
+        - sql:
+            splitStatements: true
+            sql: |
+              ALTER TABLE rcm_agent ADD COLUMN IF NOT EXISTS tags_json JSONB NOT NULL DEFAULT '[]'::jsonb;
+              ALTER TABLE rcm_agent ADD COLUMN IF NOT EXISTS description VARCHAR(512) NOT NULL DEFAULT '';
+      rollback:
+        - sql:
+            splitStatements: true
+            sql: |
+              ALTER TABLE rcm_agent DROP COLUMN IF EXISTS description;
+              ALTER TABLE rcm_agent DROP COLUMN IF EXISTS tags_json;

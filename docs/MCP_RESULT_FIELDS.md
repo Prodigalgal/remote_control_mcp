@@ -8,9 +8,14 @@
 | `machines[].name` | 默认 | 让人和模型区分机器。 |
 | `machines[].os`、`arch` | 默认 | 判断命令语法和组件平台。 |
 | `machines[].version` | 默认 | 判断 Agent 是否落后。 |
-| `machines[].capabilities` | 默认，最多 16 项 | 选择可执行工具；超出时才给 `capabilities_truncated=true`。 |
+| `machines[].tags`、`description` | 默认，有配置时 | Console 配置的语义标签与用途备注，帮助模型按自然语言准确选机并支持 `query` 匹配。 |
+| `machines[].capabilities` | 默认，最多 16 项 | 宿主机运行时能力摘要；超出时才给 `capabilities_truncated=true`。 |
+| `machines[].allowed_tools` | 默认 | 当前凭证在该机器上实际可用且宿主支持的 MCP v2 工具名列表（已过滤权限与能力）。 |
+| `machines[].env_hint` | 默认 | 紧凑环境提示：`shell`（`powershell`/`sh`）及已知 `default_cwd`、`desktop_path`、`interactive_user`。 |
 | `machines[].online` | 默认 | 避免向离线机器误判即时响应。 |
 | `machines` 的 `offset`、`limit`、`total`、`has_more` | 默认 | 明确分页是否覆盖全量机器。 |
+| `error.hint` | 报错时（有可执行建议） | 引导模型自修复参数、工具路由或权限问题（如列出该机器已授权的 `allowed_tools`）。 |
+| `next_hint` | 未终态/有分页/有待取图片时 | 提示下一步续读句柄（如 `task_read`、`files_read(offset=...)`）；已完成且完整的结果省略以节省上下文。 |
 | 机器的 `host_id`、`hostname`、`default_cwd`、`runtime`、`created_at`、`last_seen` | 详情 | 排障和主机核对才需要；默认列表不复制完整运行预算。 |
 | `machine.environment.command_user`、`command_home`、`interactive_user`、`desktop_path` | 详情，有可靠报告时 | 区分命令服务身份和桌面登录用户；Windows 重定向桌面由 companion 在用户会话中解析，缺失时省略。 |
 | `task.id` | 默认 | 恢复异步任务的唯一句柄。 |
@@ -45,15 +50,15 @@
 
 新任务的 `started_at`、`finished_at` 使用 Center 首次观察对应状态的时间，同一终态的重复上报不改写它们。它们表示 Center 观察到的生命周期，不表示目标机进程的精确耗时；历史记录不回填。
 
-`task_read(change_seq=..., wait_ms=...)` 默认只观察变化，不重复读取旧输出；显式 `include_output=true`，或指定 `cursor` / `tail_bytes` / `limit`，才同时读取日志。`include_output=false` 不能与输出分页参数混用。截图元数据始终可见，像素由 `include_artifact=true` 单独获取。
+`task_read(change_seq=..., wait_ms=...)` 默认只观察变化，不重复读取旧输出；显式 `include_output=true`，或指定 `cursor` / `tail_bytes` / `limit`，才同时读取日志。同时传入 `tail_bytes` 与 `limit` 时自动取较小预算；`include_output=false` 与 `limit` 同时传入时忽略 `limit`，但仍拒绝与 `cursor` / `tail_bytes` / `source_encoding` 混用。截图元数据始终可见，像素由 `include_artifact=true` 单独获取。
 
 `task_read` 按认证主体、执行会话有效期和当前机器/工具授权恢复任务，连接 ID 变化不会丢失读取能力。客户端提供的 `_meta["openai/session"]` 只用于归并会话记录，缺失时使用传输连接 ID；它不能替代任何身份或权限检查。文件传输任务完成后，`task_read` 同时返回原有 transfer/file 句柄及标准 MCP `resource_link`，无需再次发起下载任务。
 
-浏览器操作可通过 `request.include_snapshot=true` 在完成操作后一起返回页面观察，减少一次调用。`request.timeout_ms` 只限制本次页面操作，顶层 `timeout_seconds` 仍限制整个任务；等待动作的持续时间用 `request.wait_ms`。如果操作完成但可选观察失败，结果保留成功操作并提供 `observation_error`，避免重复点击或提交。
+浏览器操作使用顶层扁平参数（`action`、`url`、`ref`/`selector`、`duration_ms`、`action_timeout_ms`、`include_snapshot`、`detail`），不再嵌套 `request` 对象。`include_snapshot=true` 在完成操作后一起返回页面观察，减少一次调用；`action_timeout_ms` 只限制本次页面操作，顶层 `timeout_seconds` 仍限制整个任务；等待动作的持续时间用 `duration_ms`（区别于 MCP 响应等待 `wait_ms`）。如果操作完成但可选观察失败，结果保留成功操作并提供 `observation_error`，避免重复点击或提交。
 
 `artifact(get/read, delivery_mode=inline)` 的文本使用同样的 `output.text` 分页格式，默认 16 KiB、最大 64 KiB。`cursor`、`next_cursor` 是原始 UTF-8 字节偏移；边界不拆断中文或 emoji，极小预算允许多出最多 3 字节以返回完整字符。`file.bytes` 和 `file.sha256` 描述完整文件，完整内容通过下载 URL 获取，不把一页摘要当完整文件。`delivery_mode` 控制展示方式，显式 `wait_ms` 独立控制等待；`async` 未指定等待时立即返回，指定正数时先短等后返回句柄。
 
-`files(list/search)` 返回一页目录条目；下一页用新的 `files` 请求传入 `result.next_offset`。`files(read)` 的下一页传入 `request.offset=result.next_cursor`，游标基于原始文件字节，UTF-8/GB18030/UTF-16 不拆断字符。`task_read` 只观察原任务及其已有结果，不能用日志 `cursor` 代替文件页偏移。`include_output=false` 省略文件结果，重新读取不会再次执行文件操作。
+`files_read(list/search)` 返回一页目录条目；下一页用新的 `files_read` 请求传入 `offset=result.next_offset`。`files_read(read)` 的下一页传入 `offset=result.next_cursor`，游标基于原始文件字节，UTF-8/GB18030/UTF-16 不拆断字符。`files_write` 独立承担所有写入、建目录、复制/移动/删除和 ZIP 压缩/解压操作。`task_read` 只观察原任务及其已有结果，不能用日志 `cursor` 代替文件页偏移。`include_output=false` 省略文件结果，重新读取不会再次执行文件操作。
 
 `artifact(get)` 取回一个普通文件，MIME 默认从文件名推断，中文文件名通过 JSON 元数据和标准 UTF-8 Content-Disposition 传递。可下载文件通过标准 MCP `resource_link` 提供文件名、MIME、大小和签名地址；该工具不自动挂载 iframe。
 

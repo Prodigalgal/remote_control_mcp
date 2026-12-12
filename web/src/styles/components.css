@@ -1769,6 +1769,83 @@ table.permission-matrix tbody tr[data-selected='true'] td:first-child {
   color: var(--accent-amber);
 }
 
+/* ---- Machine AI Semantic Card ---- */
+.semantic-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 11px 12px;
+  border-radius: var(--radius-lg);
+  background: linear-gradient(155deg, rgba(45, 156, 255, 0.08) 0%, rgba(56, 214, 232, 0.04) 100%), var(--glass-control-bg);
+  border: 1px solid var(--accent-primary-border);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
+}
+
+.semantic-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.semantic-card-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-primary);
+  letter-spacing: -0.01em;
+}
+
+.semantic-preset-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.semantic-preset-pill {
+  border: 1px solid var(--glass-border);
+  background: var(--glass-input-bg);
+  color: var(--text-secondary);
+  border-radius: var(--radius-pill);
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.5;
+  cursor: pointer;
+  transition: background var(--duration-fast) var(--ease-smooth), border-color var(--duration-fast) var(--ease-smooth), color var(--duration-fast) var(--ease-smooth), transform var(--duration-fast) var(--ease-spring);
+}
+
+.semantic-preset-pill:hover {
+  border-color: var(--accent-primary-border);
+  color: var(--text-primary);
+}
+
+.semantic-preset-pill.active {
+  background: var(--accent-primary-soft);
+  border-color: var(--accent-primary-border);
+  color: var(--accent-primary);
+  font-weight: 600;
+}
+
+.semantic-card-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.machine-tag-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.tag-badge.semantic {
+  background: var(--accent-cyan-soft, rgba(56, 214, 232, 0.14));
+  border-color: var(--accent-cyan-border, rgba(56, 214, 232, 0.34));
+  color: var(--accent-cyan, var(--accent-primary));
+}
+
 /* ---- Mobile Helpers ---- */
 @media (max-width: 640px) {
   .form-row,

@@ -15,6 +15,7 @@ import java.time.Instant;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -22,6 +23,8 @@ import java.util.concurrent.TimeoutException;
 import org.junit.jupiter.api.Test;
 
 class McpToolContractTest {
+    private static final Set<String> FORBIDDEN_SCHEMA_KEYWORDS = Set.of("if", "then", "allOf", "oneOf", "not");
+
     @Test
     void taskReadRecoversDeliveredFileWithoutReissuingTheTransfer(@org.junit.jupiter.api.io.TempDir java.nio.file.Path root) throws Exception {
         var fixture = fixture();
@@ -61,7 +64,7 @@ class McpToolContractTest {
         var card = McpConfiguration.fileCardModel(fixture.registry(), fixture.tasks(), access, transfers, TaskOrigin.configured(),
                 request("file_card", Map.of("artifact_id", file.get("artifact_id"))));
         assertFalse(Boolean.TRUE.equals(card.isError()), card.content().toString());
-        @SuppressWarnings("unchecked") var cardPayload = (Map<String, Object>)card.structuredContent();
+        @SuppressWarnings("unchecked") var cardPayload = (Map<String, Object>) card.structuredContent();
         valid(McpConfiguration.modelOutputSchema("file_card"), cardPayload);
         assertEquals(count, fixture.tasks().totalCount(), "presentation must reuse the existing transfer");
         assertFalse(cardPayload.toString().contains("file_id"));
@@ -70,47 +73,84 @@ class McpToolContractTest {
     @Test
     void machineDetailAndErrorsSatisfyTheirPublishedOutputSchema() {
         var fixture = fixture();
+        fixture.registry().updateMachineMetadata(fixture.machineId(), List.of("主力开发机"), "Linux 开发节点");
         var result = McpConfiguration.machinesModel(fixture.registry(), new McpAccessService(),
                 TaskOrigin.configured(), request("machines", Map.of("operation", "detail", "machine_id", fixture.machineId())));
         assertFalse(Boolean.TRUE.equals(result.isError()));
         @SuppressWarnings("unchecked") var payload = (Map<String, Object>) result.structuredContent();
         valid(McpConfiguration.modelOutputSchema("machines"), payload);
-        assertEquals(fixture.machineId(), ((Map<?, ?>) payload.get("machine")).get("id"));
+        var machine = (Map<?, ?>) payload.get("machine");
+        assertEquals(fixture.machineId(), machine.get("id"));
+        assertEquals(List.of("主力开发机"), machine.get("tags"));
+        assertEquals("Linux 开发节点", machine.get("description"));
+        assertTrue(((List<?>) machine.get("allowed_tools")).contains("files_read"));
+
         var missing = McpConfiguration.machinesModel(fixture.registry(), new McpAccessService(),
                 TaskOrigin.configured(), request("machines", Map.of("operation", "detail", "machine_id", "missing")));
         assertTrue(Boolean.TRUE.equals(missing.isError()));
         @SuppressWarnings("unchecked") var failure = (Map<String, Object>) missing.structuredContent();
         valid(McpConfiguration.modelOutputSchema("machines"), failure);
+        assertTrue(((Map<?, ?>) failure.get("error")).containsKey("hint"));
     }
 
-    @Test void machineSearchFiltersAuthorizedInventoryBeforePagination() {
-        var fixture = fixture(); var access = new McpAccessService();
+    @Test
+    void machineSearchMatchesTagsDescriptionAndReportsAllowedToolsAndEnvHint() {
+        var fixture = fixture();
+        var access = new McpAccessService();
+        fixture.registry().updateMachineMetadata(fixture.machineId(), List.of("主力开发机", "gpu"), "负责 Java 25 编译与 Docker");
         var hidden = fixture.registry().register(new RegisterRequest("hidden-tool-agent", "host-hidden", "host-hidden", "linux", "amd64",
                 "dev", "/srv", List.of("command")), "enroll-test");
         var origin = new TaskOrigin("owner", "search-token", "connection");
-        access.grantTokenMachines(origin.tokenId(), Map.of(fixture.machineId(), java.util.Set.of("command")));
-        var found = McpConfiguration.machinesModel(fixture.registry(), access, origin, request("machines", Map.of("operation", "list", "query", "TOOL", "limit", 1)));
-        var result = (Map<?, ?>)found.structuredContent(); assertEquals(1, result.get("total"));
-        assertEquals(fixture.machineId(), ((Map<?, ?>)((List<?>)result.get("machines")).getFirst()).get("id"));
+        access.grantTokenMachines(origin.tokenId(), Map.of(fixture.machineId(), Set.of("command", "files")));
+
+        var byName = McpConfiguration.machinesModel(fixture.registry(), access, origin, Set.of("mcp:read", "mcp:execute"),
+                request("machines", Map.of("operation", "list", "query", "TOOL", "limit", 1)));
+        var result = (Map<?, ?>) byName.structuredContent();
+        assertEquals(1, result.get("total"));
+        var summary = (Map<?, ?>) ((List<?>) result.get("machines")).getFirst();
+        assertEquals(fixture.machineId(), summary.get("id"));
+        assertEquals(List.of("主力开发机", "gpu"), summary.get("tags"));
+        assertEquals("负责 Java 25 编译与 Docker", summary.get("description"));
+        assertEquals(List.of("files_read", "files_write", "command"), summary.get("allowed_tools"));
+        var envHint = (Map<?, ?>) summary.get("env_hint");
+        assertEquals("sh", envHint.get("shell"));
+        assertEquals("/srv", envHint.get("default_cwd"));
         assertFalse(result.toString().contains(hidden.machineId()));
-        var absent = (Map<?, ?>)McpConfiguration.machinesModel(fixture.registry(), access, origin,
+
+        var byTag = (Map<?, ?>) McpConfiguration.machinesModel(fixture.registry(), access, origin,
+                request("machines", Map.of("operation", "list", "query", "主力开发机"))).structuredContent();
+        assertEquals(1, byTag.get("total"));
+
+        var byDescription = (Map<?, ?>) McpConfiguration.machinesModel(fixture.registry(), access, origin,
+                request("machines", Map.of("operation", "list", "query", "Docker"))).structuredContent();
+        assertEquals(1, byDescription.get("total"));
+
+        var absent = (Map<?, ?>) McpConfiguration.machinesModel(fixture.registry(), access, origin,
                 request("machines", Map.of("operation", "list", "query", "not-present"))).structuredContent();
         assertEquals(0, absent.get("total"));
     }
 
-    @Test void filesUseExistingTaskRecoveryAndRequireTheirOwnCredentialPermission() throws Exception {
-        var fixture = fixture(); var access = new McpAccessService();
+    @Test
+    void filesReadUsesExistingTaskRecoveryAndReturnsActionableForbiddenHint() throws Exception {
+        var fixture = fixture();
+        var access = new McpAccessService();
         var origin = new TaskOrigin("owner", "files-token", "before-reconnect");
-        access.grantTokenMachines(origin.tokenId(), Map.of(fixture.machineId(), java.util.Set.of("artifact", "task_read")));
-        var args = Map.<String, Object>of("machine_id", fixture.machineId(), "request", Map.of("operation", "roots"), "idempotency_key", "files-contract-retry");
-        var denied = McpConfiguration.filesModel(fixture.registry(), fixture.tasks(), access, origin, request("files", args));
-        assertTrue(Boolean.TRUE.equals(denied.isError())); assertEquals(0, fixture.tasks().totalCount());
-        access.grantTokenMachines(origin.tokenId(), Map.of(fixture.machineId(), java.util.Set.of("files", "task_read")));
-        var first = McpConfiguration.filesModel(fixture.registry(), fixture.tasks(), access, origin, request("files", args));
+        access.grantTokenMachines(origin.tokenId(), Map.of(fixture.machineId(), Set.of("artifact", "task_read")));
+        var args = Map.<String, Object>of("machine_id", fixture.machineId(), "operation", "roots",
+                "wait_ms", 0, "idempotency_key", "files-contract-retry");
+        var denied = McpConfiguration.filesReadModel(fixture.registry(), fixture.tasks(), access, origin,
+                Set.of("mcp:read", "mcp:execute"), request("files_read", args));
+        assertTrue(Boolean.TRUE.equals(denied.isError()));
+        var deniedError = (Map<?, ?>) ((Map<?, ?>) denied.structuredContent()).get("error");
+        assertTrue(String.valueOf(deniedError.get("hint")).contains("artifact"), deniedError.toString());
+        assertEquals(0, fixture.tasks().totalCount());
+
+        access.grantTokenMachines(origin.tokenId(), Map.of(fixture.machineId(), Set.of("files", "task_read")));
+        var first = McpConfiguration.filesReadModel(fixture.registry(), fixture.tasks(), access, origin, request("files_read", args));
         var id = taskId(first);
-        var repeated = McpConfiguration.filesModel(fixture.registry(), fixture.tasks(), access, origin, request("files", args));
+        var repeated = McpConfiguration.filesReadModel(fixture.registry(), fixture.tasks(), access, origin, request("files_read", args));
         assertEquals(id, taskId(repeated));
-        assertEquals(com.prodigalgal.remotecontrolmcp.protocol.LaneMode.READ, fixture.tasks().find(id).orElseThrow().command().contract().laneMode());
+        assertEquals(LaneMode.READ, fixture.tasks().find(id).orElseThrow().command().contract().laneMode());
         var leased = fixture.tasks().poll(fixture.machineId(), new PollRequest(List.of(), 1, List.of("files"))).task();
         fixture.tasks().updateState(fixture.machineId(), id, new TaskUpdateRequest("running", null, null, null, null, false), leased.attempt());
         var bytes = com.prodigalgal.remotecontrolmcp.protocol.JsonCodec.write(Map.of("operation", "roots", "roots", List.of("/"), "cwd", "/srv"));
@@ -120,30 +160,60 @@ class McpToolContractTest {
         var reconnected = new TaskOrigin(origin.principalId(), origin.tokenId(), "after-reconnect");
         var observed = McpConfiguration.taskReadModel(fixture.tasks(), access, null, reconnected, request("task_read", Map.of("task_id", id)));
         assertFalse(Boolean.TRUE.equals(observed.isError()), observed.content().toString());
-        @SuppressWarnings("unchecked") var payload = (Map<String, Object>)observed.structuredContent();
-        valid(McpConfiguration.modelOutputSchema("files"), payload);
-        assertEquals(List.of("/"), ((Map<?, ?>)payload.get("result")).get("roots"));
+        @SuppressWarnings("unchecked") var payload = (Map<String, Object>) observed.structuredContent();
+        valid(McpConfiguration.modelOutputSchema("files_read"), payload);
+        assertEquals(List.of("/"), ((Map<?, ?>) payload.get("result")).get("roots"));
         assertEquals(1, fixture.tasks().totalCount());
-        access.grantTokenMachines(origin.tokenId(), Map.of(fixture.machineId(), java.util.Set.of("files")));
+        access.grantTokenMachines(origin.tokenId(), Map.of(fixture.machineId(), Set.of("files")));
         assertTrue(Boolean.TRUE.equals(McpConfiguration.taskReadModel(fixture.tasks(), access, null, reconnected, request("task_read", Map.of("task_id", id))).isError()));
     }
 
-    @Test void fileRequestSchemaRejectsCrossOperationParametersAndInvalidWaitCannotCreateWork() {
-        var schema = McpConfiguration.filesModelSchema();
-        valid(schema, Map.of("machine_id", "m", "request", Map.of("operation", "read", "path", "/tmp/中文.txt", "encoding", "GB18030")));
-        valid(schema, Map.of("machine_id", "m", "request", Map.of("operation", "write", "path", "/tmp/a.txt", "content", "", "overwrite", false)));
-        invalid(schema, Map.of("machine_id", "m", "request", Map.of("operation", "stat", "path", "/tmp", "content", "ignored")));
-        invalid(schema, Map.of("machine_id", "m", "request", Map.of("operation", "copy", "path", "/tmp/a.txt")));
-        invalid(schema, Map.of("machine_id", "m", "request", Map.of("operation", "list", "path", "/tmp", "limit", 101)));
+    @Test
+    void fileHandlersRejectCrossToolAndCrossOperationParametersWithoutCreatingWork() {
         var fixture = fixture();
-        var result = McpConfiguration.filesModel(fixture.registry(), fixture.tasks(), new McpAccessService(), TaskOrigin.configured(),
-                request("files", Map.of("machine_id", fixture.machineId(), "request", Map.of("operation", "delete", "path", "/tmp/a"), "wait_ms", 15001)));
-        assertTrue(Boolean.TRUE.equals(result.isError())); assertEquals(0, fixture.tasks().totalCount());
+        var access = new McpAccessService();
+        valid(McpConfiguration.filesReadModelSchema(), Map.of("machine_id", "m", "operation", "read", "path", "/tmp/中文.txt", "encoding", "GB18030"));
+        valid(McpConfiguration.filesWriteModelSchema(), Map.of("machine_id", "m", "operation", "write", "path", "/tmp/a.txt", "content", "", "overwrite", false));
+
+        var wrongToolRead = McpConfiguration.filesReadModel(fixture.registry(), fixture.tasks(), access, TaskOrigin.configured(),
+                request("files_read", Map.of("machine_id", fixture.machineId(), "operation", "delete", "path", "/tmp/a")));
+        assertTrue(Boolean.TRUE.equals(wrongToolRead.isError()));
+        assertTrue(errorHint(wrongToolRead).contains("files_write"));
+
+        var wrongToolWrite = McpConfiguration.filesWriteModel(fixture.registry(), fixture.tasks(), access, TaskOrigin.configured(),
+                request("files_write", Map.of("machine_id", fixture.machineId(), "operation", "read", "path", "/tmp/a")));
+        assertTrue(Boolean.TRUE.equals(wrongToolWrite.isError()));
+        assertTrue(errorHint(wrongToolWrite).contains("files_read"));
+
+        assertTrue(Boolean.TRUE.equals(McpConfiguration.filesReadModel(fixture.registry(), fixture.tasks(), access, TaskOrigin.configured(),
+                request("files_read", Map.of("machine_id", fixture.machineId(), "operation", "stat", "path", "/tmp", "content", "ignored"))).isError()));
+        assertTrue(Boolean.TRUE.equals(McpConfiguration.filesWriteModel(fixture.registry(), fixture.tasks(), access, TaskOrigin.configured(),
+                request("files_write", Map.of("machine_id", fixture.machineId(), "operation", "copy", "path", "/tmp/a.txt"))).isError()));
+        assertTrue(Boolean.TRUE.equals(McpConfiguration.filesReadModel(fixture.registry(), fixture.tasks(), access, TaskOrigin.configured(),
+                request("files_read", Map.of("machine_id", fixture.machineId(), "operation", "list", "path", "/tmp", "limit", 101))).isError()));
+        assertTrue(Boolean.TRUE.equals(McpConfiguration.filesWriteModel(fixture.registry(), fixture.tasks(), access, TaskOrigin.configured(),
+                request("files_write", Map.of("machine_id", fixture.machineId(), "operation", "delete", "path", "/tmp/a", "wait_ms", 15001))).isError()));
+        assertEquals(0, fixture.tasks().totalCount());
+    }
+
+    @Test
+    void allInputSchemasAreFlatWithoutComplexConditionals() {
+        var schemas = Map.of(
+                "machines", McpConfiguration.machinesModelSchema(),
+                "files_read", McpConfiguration.filesReadModelSchema(),
+                "files_write", McpConfiguration.filesWriteModelSchema(),
+                "command", McpConfiguration.commandModelSchema(),
+                "desktop_observe", McpConfiguration.desktopObserveModelSchema(),
+                "desktop_act", McpConfiguration.desktopActModelSchema(),
+                "browser", McpConfiguration.browserModelSchema(),
+                "artifact", McpConfiguration.artifactModelSchema(),
+                "task_read", McpConfiguration.taskReadModelSchema());
+        schemas.forEach((name, schema) -> assertNoComplexKeywords(schema, name));
     }
 
     @Test
     void hostSessionCorrelationSurvivesReconnectWithoutBecomingAnAuthority() {
-        var principal = new McpPrincipal("owner", "token-1", "Owner", java.util.Set.of("mcp:read"), false, null);
+        var principal = new McpPrincipal("owner", "token-1", "Owner", Set.of("mcp:read"), false, null);
         var call = new McpSchema.CallToolRequest("machines", Map.of(), Map.of("openai/session", "host-session"));
         var before = McpConfiguration.conversationOrigin(principal, "transport-1", call);
         var after = McpConfiguration.conversationOrigin(principal, "transport-2", call);
@@ -190,7 +260,7 @@ class McpToolContractTest {
         };
         var transfers = new ArtifactTransferService(null, null, null, fixture.tasks(), tokens);
         var args = Map.<String, Object>of("operation", "get", "machine_id", fixture.machineId(),
-                "source_path", "/srv/data.txt");
+                "source_path", "/srv/data.txt", "wait_ms", 0);
         var first = McpConfiguration.artifactModel(fixture.registry(), fixture.tasks(), new McpAccessService(),
                 transfers, TaskOrigin.configured(), request("artifact", args));
         var second = McpConfiguration.artifactModel(fixture.registry(), fixture.tasks(), new McpAccessService(),
@@ -206,39 +276,70 @@ class McpToolContractTest {
     }
 
     @Test
-    void invalidActionReportsOnlyItsOwnMissingField() {
-        var error = McpJsonDefaults.getSchemaValidator().validate(McpConfiguration.desktopModelSchema(),
-                Map.of("operation", "click", "machine_id", "m", "x", 1));
-        assertFalse(error.valid());
-        assertTrue(error.errorMessage().contains("y"));
-        assertTrue(error.errorMessage().length() < 512, error.errorMessage());
-        assertFalse(error.errorMessage().contains("window_title"));
-        assertFalse(error.errorMessage().contains("executable"));
-    }
+    void desktopAndBrowserHandlersValidatePerOperationRulesWithActionableHints() {
+        var fixture = fixture();
+        var access = new McpAccessService();
 
-    @Test
-    void actionSchemasRejectMissingAndIrrelevantFields() {
-        var desktop = McpConfiguration.desktopModelSchema();
-        valid(desktop, Map.of("operation", "click", "machine_id", "m", "x", 1, "y", 2));
-        invalid(desktop, Map.of("operation", "click", "machine_id", "m", "x", 1));
-        invalid(desktop, Map.of("operation", "screenshot", "machine_id", "m", "text", "ignored"));
-        invalid(desktop, Map.of("operation", "type", "machine_id", "m", "text", "x".repeat(16385)));
-        valid(desktop, Map.of("operation", "clipboard_write", "machine_id", "m", "text", ""));
-        valid(desktop, Map.of("operation", "shortcut", "machine_id", "m", "keys", List.of("Control", "A")));
-        invalid(desktop, Map.of("operation", "shortcut", "machine_id", "m", "keys", List.of("Enter"), "key", "Enter"));
+        var missingY = McpConfiguration.desktopActModel(fixture.registry(), fixture.tasks(), access, TaskOrigin.configured(),
+                request("desktop_act", Map.of("operation", "click", "machine_id", fixture.machineId(), "x", 1, "wait_ms", 0)));
+        assertTrue(Boolean.TRUE.equals(missingY.isError()));
+        assertTrue(errorMessage(missingY).contains("y"));
+        assertFalse(errorMessage(missingY).contains("executable"));
+        assertTrue(errorHint(missingY).contains("desktop_observe"));
 
-        var browser = McpConfiguration.modelBrowserRequestSchema();
-        valid(browser, Map.of("action", "fill", "selector", "input", "text", ""));
-        invalid(browser, Map.of("action", "fill", "selector", "input"));
-        invalid(browser, Map.of("action", "click", "ref", "ref", "selector", "button"));
-        invalid(browser, Map.of("action", "navigate", "url", "https://example.test", "keys", List.of("Enter")));
-        valid(browser, Map.of("action", "wait", "wait_ms", 50, "timeout_ms", 100));
-        invalid(browser, Map.of("action", "wait", "timeout_ms", 100));
-        invalid(browser, Map.of("action", "observe", "include_snapshot", "true"));
+        var wrongDesktopObserve = McpConfiguration.desktopObserveModel(fixture.registry(), fixture.tasks(), access, TaskOrigin.configured(),
+                request("desktop_observe", Map.of("operation", "click", "machine_id", fixture.machineId(), "x", 1, "y", 2)));
+        assertTrue(Boolean.TRUE.equals(wrongDesktopObserve.isError()));
+        assertTrue(errorHint(wrongDesktopObserve).contains("desktop_act"));
 
-        var machines = McpConfiguration.machinesModelSchema();
-        invalid(machines, Map.of("operation", "detail"));
-        invalid(machines, Map.of("operation", "list", "machine_id", "ignored"));
+        var wrongDesktopAct = McpConfiguration.desktopActModel(fixture.registry(), fixture.tasks(), access, TaskOrigin.configured(),
+                request("desktop_act", Map.of("operation", "screenshot", "machine_id", fixture.machineId())));
+        assertTrue(Boolean.TRUE.equals(wrongDesktopAct.isError()));
+        assertTrue(errorHint(wrongDesktopAct).contains("desktop_observe"));
+
+        assertTrue(Boolean.TRUE.equals(McpConfiguration.desktopObserveModel(fixture.registry(), fixture.tasks(), access, TaskOrigin.configured(),
+                request("desktop_observe", Map.of("operation", "screenshot", "machine_id", fixture.machineId(), "text", "ignored"))).isError()));
+        assertTrue(Boolean.TRUE.equals(McpConfiguration.desktopActModel(fixture.registry(), fixture.tasks(), access, TaskOrigin.configured(),
+                request("desktop_act", Map.of("operation", "type", "machine_id", fixture.machineId(), "text", "x".repeat(16385)))).isError()));
+        assertTrue(Boolean.TRUE.equals(McpConfiguration.desktopActModel(fixture.registry(), fixture.tasks(), access, TaskOrigin.configured(),
+                request("desktop_act", Map.of("operation", "shortcut", "machine_id", fixture.machineId(), "keys", List.of("Enter"), "key", "Enter"))).isError()));
+
+        var clipClear = McpConfiguration.desktopActModel(fixture.registry(), fixture.tasks(), access, TaskOrigin.configured(),
+                request("desktop_act", Map.of("operation", "clipboard_write", "machine_id", fixture.machineId(), "text", "", "wait_ms", 0)));
+        assertFalse(Boolean.TRUE.equals(clipClear.isError()), clipClear.content().toString());
+        var chord = McpConfiguration.desktopActModel(fixture.registry(), fixture.tasks(), access, TaskOrigin.configured(),
+                request("desktop_act", Map.of("operation", "shortcut", "machine_id", fixture.machineId(), "keys", List.of("Control", "A"), "wait_ms", 0)));
+        assertFalse(Boolean.TRUE.equals(chord.isError()), chord.content().toString());
+
+        // Flat browser calls translate duration_ms/action_timeout_ms into worker wire fields.
+        var browserWait = McpConfiguration.browserModel(fixture.registry(), fixture.tasks(), access, TaskOrigin.configured(),
+                request("browser", Map.of("machine_id", fixture.machineId(), "action", "wait",
+                        "duration_ms", 50, "action_timeout_ms", 100, "wait_ms", 0)));
+        assertFalse(Boolean.TRUE.equals(browserWait.isError()), browserWait.content().toString());
+        var workerCommand = fixture.tasks().find(taskId(browserWait)).orElseThrow().command().command();
+        assertTrue(workerCommand.contains("\"wait_ms\":50"), workerCommand);
+        assertTrue(workerCommand.contains("\"timeout_ms\":100"), workerCommand);
+
+        var browserFill = McpConfiguration.browserModel(fixture.registry(), fixture.tasks(), access, TaskOrigin.configured(),
+                request("browser", Map.of("machine_id", fixture.machineId(), "action", "fill", "selector", "input", "text", "", "wait_ms", 0)));
+        assertFalse(Boolean.TRUE.equals(browserFill.isError()), browserFill.content().toString());
+        assertTrue(Boolean.TRUE.equals(McpConfiguration.browserModel(fixture.registry(), fixture.tasks(), access, TaskOrigin.configured(),
+                request("browser", Map.of("machine_id", fixture.machineId(), "action", "fill", "selector", "input"))).isError()));
+        assertTrue(Boolean.TRUE.equals(McpConfiguration.browserModel(fixture.registry(), fixture.tasks(), access, TaskOrigin.configured(),
+                request("browser", Map.of("machine_id", fixture.machineId(), "action", "click", "ref", "r", "selector", "button"))).isError()));
+        assertTrue(Boolean.TRUE.equals(McpConfiguration.browserModel(fixture.registry(), fixture.tasks(), access, TaskOrigin.configured(),
+                request("browser", Map.of("machine_id", fixture.machineId(), "action", "navigate", "url", "https://example.test", "keys", List.of("Enter")))).isError()));
+        assertTrue(Boolean.TRUE.equals(McpConfiguration.browserModel(fixture.registry(), fixture.tasks(), access, TaskOrigin.configured(),
+                request("browser", Map.of("machine_id", fixture.machineId(), "action", "wait", "action_timeout_ms", 100))).isError()));
+        assertTrue(Boolean.TRUE.equals(McpConfiguration.browserModel(fixture.registry(), fixture.tasks(), access, TaskOrigin.configured(),
+                request("browser", Map.of("machine_id", fixture.machineId(), "action", "observe", "include_snapshot", "true"))).isError()));
+
+        assertTrue(Boolean.TRUE.equals(McpConfiguration.machinesModel(fixture.registry(), access, TaskOrigin.configured(),
+                request("machines", Map.of("operation", "detail"))).isError()));
+        var listWithId = McpConfiguration.machinesModel(fixture.registry(), access, TaskOrigin.configured(),
+                request("machines", Map.of("operation", "list", "machine_id", "ignored")));
+        assertTrue(Boolean.TRUE.equals(listWithId.isError()));
+        assertTrue(errorHint(listWithId).contains("detail"));
     }
 
     @Test
@@ -247,35 +348,94 @@ class McpToolContractTest {
         var ref = "rcm-ref-v1:" + Base64.getUrlEncoder().withoutPadding()
                 .encodeToString(McpJsonDefaults.getMapper().writeValueAsString(descriptor).getBytes(StandardCharsets.UTF_8));
         assertTrue(ref.length() > 256);
-        valid(McpConfiguration.modelBrowserRequestSchema(), Map.of("action", "click", "ref", ref));
+        valid(McpConfiguration.browserModelSchema(), Map.of("machine_id", "m", "action", "click", "ref", ref));
     }
 
     @Test
-    void textSelectorsAndObservationOptionsAreUnambiguous() {
-        var artifact = McpConfiguration.artifactModelSchema();
-        valid(artifact, Map.of("operation", "read", "artifact_id", "a", "delivery_mode", "inline", "cursor", 100, "limit", 4096));
-        invalid(artifact, Map.of("operation", "read", "artifact_id", "a", "transfer_id", "t"));
-        invalid(artifact, Map.of("operation", "read", "artifact_id", "a", "cursor", 1));
-        var task = McpConfiguration.taskReadModelSchema();
-        valid(task, Map.of("task_id", "t", "change_seq", 4, "include_output", false));
-        invalid(task, Map.of("task_id", "t", "include_output", false, "cursor", 0));
-        invalid(task, Map.of("task_id", "t", "tail_bytes", 8192, "limit", 8192));
+    void textSelectorsAndTaskReadParameterToleranceWorkCleanly() {
+        var fixture = fixture();
+        var access = new McpAccessService();
+        var tokens = new CenterTokenConfig() {
+            @Override public String artifactDownloadSecret() { return "selector-test-secret"; }
+        };
+        var transfers = new ArtifactTransferService(null, null, null, fixture.tasks(), tokens);
+
+        valid(McpConfiguration.artifactModelSchema(), Map.of("operation", "read", "artifact_id", "a", "delivery_mode", "inline", "cursor", 100, "limit", 4096));
+        assertTrue(Boolean.TRUE.equals(McpConfiguration.artifactModel(fixture.registry(), fixture.tasks(), access, transfers, TaskOrigin.configured(),
+                request("artifact", Map.of("operation", "read", "artifact_id", "a", "transfer_id", "t"))).isError()));
+        var missingInline = McpConfiguration.artifactModel(fixture.registry(), fixture.tasks(), access, transfers, TaskOrigin.configured(),
+                request("artifact", Map.of("operation", "read", "artifact_id", "a", "cursor", 1)));
+        assertTrue(Boolean.TRUE.equals(missingInline.isError()));
+        assertTrue(errorHint(missingInline).contains("inline"));
+
+        var created = create(fixture, TaskKind.COMMAND, "echo", "tolerance-test");
+        var attempt = start(fixture, created.id());
+        fixture.tasks().appendOutput(fixture.machineId(), created.id(), 0, "0123456789abcdef".getBytes(StandardCharsets.UTF_8), attempt);
+
+        // tail_bytes + limit reconciles to the smaller budget instead of rejecting.
+        var tailAndLimit = McpConfiguration.taskReadModel(fixture.tasks(), access, TaskOrigin.configured(),
+                request("task_read", Map.of("task_id", created.id(), "tail_bytes", 10, "limit", 4)));
+        assertFalse(Boolean.TRUE.equals(tailAndLimit.isError()), tailAndLimit.content().toString());
+        assertEquals("cdef", ((Map<?, ?>) ((Map<?, ?>) tailAndLimit.structuredContent()).get("output")).get("text"));
+
+        // include_output=false tolerates a harmless limit, while still rejecting cursor/tail_bytes/source_encoding.
+        var statusWithLimit = McpConfiguration.taskReadModel(fixture.tasks(), access, TaskOrigin.configured(),
+                request("task_read", Map.of("task_id", created.id(), "include_output", false, "limit", 1024)));
+        assertFalse(Boolean.TRUE.equals(statusWithLimit.isError()), statusWithLimit.content().toString());
+        assertFalse(((Map<?, ?>) statusWithLimit.structuredContent()).containsKey("output"));
+
+        assertTrue(Boolean.TRUE.equals(McpConfiguration.taskReadModel(fixture.tasks(), access, TaskOrigin.configured(),
+                request("task_read", Map.of("task_id", created.id(), "include_output", false, "cursor", 0))).isError()));
+        assertTrue(Boolean.TRUE.equals(McpConfiguration.taskReadModel(fixture.tasks(), access, TaskOrigin.configured(),
+                request("task_read", Map.of("task_id", created.id(), "tail_bytes", 8, "cursor", 0))).isError()));
         assertEquals(0, McpConfiguration.artifactWaitMs("async", null));
         assertEquals(1500, McpConfiguration.artifactWaitMs("async", 1500));
     }
 
     @Test
+    void smartDefaultWaitReturnsImmediatelyWhenFastTaskCompletesAndZeroWhenOffline() throws Exception {
+        var fixture = fixture();
+        assertEquals(5000, McpConfiguration.smartWaitMs(fixture.registry(), fixture.machineId(), null, 5000, 15000));
+        assertEquals(0, McpConfiguration.smartWaitMs(fixture.registry(), "unknown-offline-machine", null, 5000, 15000));
+        assertEquals(1200, McpConfiguration.smartWaitMs(fixture.registry(), "unknown-offline-machine", 1200, 5000, 15000));
+
+        var commandFuture = CompletableFuture.supplyAsync(() -> McpConfiguration.commandModel(
+                fixture.registry(), fixture.tasks(), new McpAccessService(), TaskOrigin.configured(),
+                request("command", Map.of("machine_id", fixture.machineId(), "command", "echo fast"))));
+
+        // Simulate an online Agent polling and completing the task quickly.
+        TaskCommand leased = null;
+        for (int i = 0; i < 40 && leased == null; i++) {
+            leased = fixture.tasks().poll(fixture.machineId(), new PollRequest(List.of(), 1, List.of("command"))).task();
+            if (leased == null) Thread.sleep(25);
+        }
+        assertNotNull(leased);
+        fixture.tasks().updateState(fixture.machineId(), leased.id(),
+                new TaskUpdateRequest(TaskStatus.RUNNING, null, null, null, null, false), leased.attempt());
+        fixture.tasks().appendOutput(fixture.machineId(), leased.id(), 0, "fast-ok\n".getBytes(StandardCharsets.UTF_8), leased.attempt());
+        fixture.tasks().updateState(fixture.machineId(), leased.id(),
+                new TaskUpdateRequest(TaskStatus.COMPLETED, 0, null, null, Instant.now(), false), leased.attempt());
+
+        var result = commandFuture.get(3, TimeUnit.SECONDS);
+        assertFalse(Boolean.TRUE.equals(result.isError()), result.content().toString());
+        var payload = (Map<?, ?>) result.structuredContent();
+        assertEquals(TaskStatus.COMPLETED, ((Map<?, ?>) payload.get("task")).get("status"));
+        assertEquals("fast-ok\n", ((Map<?, ?>) payload.get("output")).get("text"));
+        assertFalse(payload.containsKey("next_hint"), "completed full result should not waste tokens on next_hint");
+    }
+
+    @Test
     void freshIdenticalCommandsExecuteSeparatelyButExplicitRetriesReuseTheTask() {
         var fixture = fixture();
-        var arguments = Map.<String, Object>of("machine_id", fixture.machineId(), "command", "git status");
+        var arguments = Map.<String, Object>of("machine_id", fixture.machineId(), "command", "git status", "wait_ms", 0);
         var first = command(fixture, arguments);
         var second = command(fixture, arguments);
         assertNotEquals(taskId(first), taskId(second));
         var retry = Map.<String, Object>of("machine_id", fixture.machineId(), "command", "git status",
-                "idempotency_key", "same-invocation", "limit", 4096);
+                "idempotency_key", "same-invocation", "limit", 4096, "wait_ms", 0);
         var original = command(fixture, retry);
         var observed = command(fixture, Map.of("machine_id", fixture.machineId(), "command", "git status",
-                "idempotency_key", "same-invocation", "limit", 1024));
+                "idempotency_key", "same-invocation", "limit", 1024, "wait_ms", 0));
         assertEquals(taskId(original), taskId(observed));
         assertFalse(Boolean.TRUE.equals(original.isError()));
     }
@@ -366,22 +526,47 @@ class McpToolContractTest {
         }
     }
 
-    @Test void nativeFileWriteCreatesSupportedContractAndReusesItsTask() {
+    @Test
+    void nativeFileWriteCreatesSupportedContractAndReusesItsTask() {
         var fixture = fixture();
         var access = new McpAccessService();
-        var args = Map.<String, Object>of("machine_id", fixture.machineId(), "request",
-                Map.of("operation", "write", "path", "/srv/new.txt", "content", "中文"),
-                "wait_ms", 0, "idempotency_key", "mcp-file-write-risk");
-        var result = McpConfiguration.filesModel(fixture.registry(), fixture.tasks(), access,
-                TaskOrigin.configured(), request("files", args));
+        var args = Map.<String, Object>of("machine_id", fixture.machineId(), "operation", "write",
+                "path", "/srv/new.txt", "content", "中文", "wait_ms", 0, "idempotency_key", "mcp-file-write-risk");
+        var result = McpConfiguration.filesWriteModel(fixture.registry(), fixture.tasks(), access,
+                TaskOrigin.configured(), request("files_write", args));
         var id = taskId(result);
         var task = fixture.tasks().find(id).orElseThrow();
         assertEquals(LaneMode.WRITE, task.command().contract().laneMode());
         assertEquals("high", task.command().contract().risk());
-        var retry = McpConfiguration.filesModel(fixture.registry(), fixture.tasks(), access,
-                TaskOrigin.configured(), request("files", args));
+        var retry = McpConfiguration.filesWriteModel(fixture.registry(), fixture.tasks(), access,
+                TaskOrigin.configured(), request("files_write", args));
         assertEquals(id, taskId(retry));
         assertEquals(1, fixture.tasks().totalCount());
+    }
+
+    private static void assertNoComplexKeywords(Object node, String path) {
+        if (node instanceof Map<?, ?> map) {
+            for (var entry : map.entrySet()) {
+                var key = String.valueOf(entry.getKey());
+                assertFalse(FORBIDDEN_SCHEMA_KEYWORDS.contains(key),
+                        "Input schema must not contain '" + key + "' at " + path);
+                assertNoComplexKeywords(entry.getValue(), path + "." + key);
+            }
+        } else if (node instanceof List<?> list) {
+            for (int i = 0; i < list.size(); i++) {
+                assertNoComplexKeywords(list.get(i), path + "[" + i + "]");
+            }
+        }
+    }
+
+    private static String errorMessage(McpSchema.CallToolResult result) {
+        var error = (Map<?, ?>) ((Map<?, ?>) result.structuredContent()).get("error");
+        return String.valueOf(error.get("message"));
+    }
+
+    private static String errorHint(McpSchema.CallToolResult result) {
+        var error = (Map<?, ?>) ((Map<?, ?>) result.structuredContent()).get("error");
+        return error.get("hint") == null ? "" : String.valueOf(error.get("hint"));
     }
 
     private static void valid(Map<String, Object> schema, Map<String, Object> value) {

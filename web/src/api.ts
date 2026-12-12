@@ -8,6 +8,8 @@ export type Machine = {
   version?: string
   defaultCwd?: string
   capabilities: string[]
+  tags: string[]
+  description: string
   runtime?: AgentRuntimeDescriptor
   createdAt?: string
   lastSeen?: string
@@ -261,11 +263,8 @@ export async function listMachines(token: string): Promise<Machine[]> {
   return (await listMachinesPage(token, 0, 200)).items
 }
 
-export async function listMachinesPage(token: string, offset = 0, limit = 200): Promise<PageResult<Machine>> {
-  const boundedOffset = Math.max(0, Math.trunc(offset))
-  const boundedLimit = Math.min(200, Math.max(1, Math.trunc(limit)))
-  const response = await request<{ items: Array<Record<string, unknown>>; offset?: number; limit?: number; total?: number; has_more?: boolean }>(`/api/v1/admin/machines?offset=${boundedOffset}&limit=${boundedLimit}`, token)
-  const items = (response.items ?? []).map((item) => ({
+function mapMachine(item: Record<string, unknown>): Machine {
+  return {
     id: String(item.id ?? ''),
     name: String(item.name ?? ''),
     hostId: String(item.host_id ?? ''),
@@ -275,12 +274,38 @@ export async function listMachinesPage(token: string, offset = 0, limit = 200): 
     version: item.version as string | undefined,
     defaultCwd: item.default_cwd as string | undefined,
     capabilities: Array.isArray(item.capabilities) ? item.capabilities.map(String) : [],
+    tags: Array.isArray(item.tags) ? item.tags.map(String).filter(Boolean) : [],
+    description: typeof item.description === 'string' ? item.description : '',
     runtime: mapRuntime(item.runtime),
     createdAt: item.created_at as string | undefined,
     lastSeen: item.last_seen as string | undefined,
     online: Boolean(item.online),
-  }))
+  }
+}
+
+export async function listMachinesPage(token: string, offset = 0, limit = 200): Promise<PageResult<Machine>> {
+  const boundedOffset = Math.max(0, Math.trunc(offset))
+  const boundedLimit = Math.min(200, Math.max(1, Math.trunc(limit)))
+  const response = await request<{ items: Array<Record<string, unknown>>; offset?: number; limit?: number; total?: number; has_more?: boolean }>(`/api/v1/admin/machines?offset=${boundedOffset}&limit=${boundedLimit}`, token)
+  const items = (response.items ?? []).map(mapMachine)
   return pageResult(items, response, boundedOffset, boundedLimit)
+}
+
+export async function updateMachineMetadata(
+  token: string,
+  machineId: string,
+  payload: { tags: string[]; description: string },
+): Promise<Machine> {
+  const body = await request<Record<string, unknown>>(
+    `/api/v1/admin/machines/${encodeURIComponent(machineId)}/metadata`,
+    token,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+  )
+  return mapMachine(body)
 }
 
 function pageResult<T>(items: T[], response: { offset?: number; limit?: number; total?: number; has_more?: boolean }, offset: number, limit: number): PageResult<T> {

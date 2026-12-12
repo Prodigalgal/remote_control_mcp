@@ -161,6 +161,11 @@ try {
     if ($tools.Body -notmatch '"name":"machines"' -or $tools.Body -notmatch '"name":"command"') {
         throw 'MCP tools/list did not expose the expected bounded tools'
     }
+    foreach ($unauthorized in @('"name":"browser"', '"name":"files_read"', '"name":"files_write"', '"name":"desktop_observe"', '"name":"desktop_act"')) {
+        if ($tools.Body.Contains($unauthorized)) {
+            throw "MCP tools/list leaked unauthorized tool: $unauthorized"
+        }
+    }
     $metricsClient = [System.Net.Http.HttpClient]::new()
     try {
         $metricsRequest = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::Get, "$base/metrics")

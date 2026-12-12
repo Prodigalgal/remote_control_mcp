@@ -77,3 +77,5 @@ databaseChangeLog:
       file: db/changelog/039-token-machine-tool-permissions.yaml
   - include:
       file: db/changelog/040-gemini-oauth-clients.yaml
+  - include:
+      file: db/changelog/041-machine-metadata.yaml

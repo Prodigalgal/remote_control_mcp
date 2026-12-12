@@ -298,6 +298,11 @@ export default function App() {
                 token={adminToken}
                 onEnroll={() => navigate('enrollment')}
                 onNavigate={navigate}
+                onMachineUpdated={(updated) => {
+                  setLiveMachines((current) =>
+                    current ? current.map((item) => (item.id === updated.id ? updated : item)) : current,
+                  )
+                }}
                 query={search}
               />
             )}
