@@ -300,12 +300,12 @@ public final class McpOAuthController {
                 + (callbackUri.getPort() < 0 ? "" : ":" + callbackUri.getPort());
         var isGoogle = oauth.isGeminiClient(clientId);
         var clientName = isGoogle ? "Google" : "ChatGPT";
-        var formAction = "'self' " + callbackOrigin + (isGoogle ? " " + GOOGLE_FORM_REDIRECT_ORIGINS : "");
+        var formTargets = htmlEscape(callbackOrigin) + (isGoogle ? " " + GOOGLE_FORM_REDIRECT_ORIGINS : "");
         var errorBanner = errorMessage == null || errorMessage.isBlank() ? ""
                 : "<p class=\"err\" role=\"alert\">" + htmlEscape(errorMessage) + "</p>";
         return "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>连接 Remote Control MCP</title>"
-                + "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; form-action "
-                + htmlEscape(formAction) + "; base-uri 'none'\">"
+                + "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; form-action 'self' "
+                + formTargets + "; base-uri 'none'\">"
                 + "<style>body{font-family:system-ui,sans-serif;max-width:560px;margin:12vh auto;padding:0 24px;color:#172033}main{border:1px solid #d8dee9;border-radius:16px;padding:28px;box-shadow:0 8px 30px #17203318}label{display:block;font-weight:600;margin:18px 0 8px}input{box-sizing:border-box;width:100%;padding:12px;border:1px solid #aeb8c8;border-radius:8px;font-size:16px}button{margin-top:22px;width:100%;padding:12px;border:0;border-radius:8px;background:#1463d8;color:#fff;font-size:16px;cursor:pointer}.muted{color:#5b6575;font-size:14px}.err{margin:14px 0 0;padding:10px 12px;border-radius:8px;background:#fef2f2;border:1px solid #fecaca;color:#b91c1c;font-size:14px}</style></head><body><main><h1>连接 Remote Control MCP</h1><p>" + clientName + " 正在请求访问你的 Remote Control 终端。请输入已分配给你的 RCM Token；Token 只用于本次授权，不会发送给 " + clientName + "。</p>" + errorBanner + "<form method=\"post\" action=\"/oauth/authorize\">"
                 + hidden + "<label for=\"rcm_token\">RCM Token</label><input id=\"rcm_token\" name=\"rcm_token\" type=\"password\" autocomplete=\"off\" required maxlength=1024><p class=\"muted\">授权后 " + clientName + " 将使用短期 OAuth 令牌调用 MCP。你可以在 Center 中撤销该连接凭证。</p><button type=\"submit\">授权并返回 " + clientName + "</button></form></main></body></html>";
     }
