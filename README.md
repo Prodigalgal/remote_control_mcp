@@ -92,9 +92,13 @@ RCM 连接凭证用于换取 OAuth 令牌，不填写在 MCP 地址或 OAuth Cli
 
 ### 5. 在 Gemini 连接
 
-Center 可选配置一个预注册的 Gemini OAuth 客户端，并精确登记 Google 为应用提供的回调地址。管理员按[部署说明](docs/DEPLOYMENT.md)配置客户端 ID、密钥与回调地址后，在 Google Connected Console 或 Gemini Apps Developer Mode 中选择**预注册 / 手动客户端注册**，填写同一组 ID 和密钥，MCP 地址为 `https://<center-domain>/mcp`。连接时在 Center 授权页输入 Console 签发的 RCM 连接凭证。
+Center 支持直接在 **Console 网页端**管理预注册的 Gemini OAuth 客户端（无需登录服务器或修改 K8s Secret，也兼容通过环境变量静态配置）：
 
-Center 要求 Authorization Code + PKCE（S256），Google 的客户端密钥与用户的 RCM 连接凭证是两种不同的凭据。首次上线仍需在实际 Google 环境完成授权和工具调用验收。Google 的配置入口见 [Connected Console 指南](https://developers.google.com/connected-apps/gpc/perform-the-steps)和 [Gemini Apps Developer Mode 指南](https://developers.google.com/connected-apps/mcp/dev-mode/usage)。
+1. 在 [Gemini Apps Developer Mode](https://developers.google.com/connected-apps/mcp/dev-mode/usage)（`https://gemini.google.com/devmode`）或 [Google Connected Console](https://developers.google.com/connected-apps/gpc/perform-the-steps) 创建自定义 MCP 应用，复制 Google 为该应用生成的**完整回调地址**（如 `https://oauth-redirect.googleusercontent.com/r/<具体应用ID>`）。
+2. 打开 Console「连接凭证 → 接入指引 → OAuth → Gemini 网页端」，粘贴回调地址并点击**「保存并生成 Client ID / Secret」**。Center 会自动生成一对固定凭据持久化存入 PostgreSQL 并立即热生效（数据库仅存 Secret 的 SHA-256 哈希，后续更新回调地址不会变动已有凭据，需要时可一键轮换或停用）。
+3. 在 Gemini 侧选择 **Pre-registered / Manual Client Registration**，填入刚刚复制的 Client ID 和 Secret，MCP 地址为 `https://<center-domain>/mcp`。连接时在 Center 授权页输入 Console 签发的 **RCM 连接凭证**。
+
+Center 要求 Authorization Code + PKCE（S256），Google 的客户端密钥与用户的 RCM 连接凭证是两种不同的凭据。如需通过环境变量或 Kubernetes Secret 静态配置，可继续参考 [部署说明](docs/DEPLOYMENT.md)。
 
 ### 6. 在其他 MCP 客户端连接
 

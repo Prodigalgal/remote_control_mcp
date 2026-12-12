@@ -151,7 +151,15 @@ public final class CenterOAuthConfig {
         return !geminiClientId.isEmpty();
     }
 
-    private static boolean isChatGptClientId(String clientId) {
+    String geminiClientId() {
+        return geminiClientId;
+    }
+
+    Set<String> geminiRedirectUris() {
+        return geminiRedirectUris;
+    }
+
+    static boolean isChatGptClientId(String clientId) {
         if (clientId == null || clientId.isBlank()) return false;
         try {
             var uri = URI.create(clientId);
@@ -192,7 +200,7 @@ public final class CenterOAuthConfig {
         return uris;
     }
 
-    private static boolean validGoogleRedirect(String value) {
+    static boolean validGoogleRedirect(String value) {
         try {
             if (value.length() > 2048) return false;
             var uri = URI.create(value);

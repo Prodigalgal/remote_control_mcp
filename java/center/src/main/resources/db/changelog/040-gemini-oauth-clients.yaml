@@ -1,0 +1,55 @@
+databaseChangeLog:
+  - changeSet:
+      id: 040-gemini-oauth-clients
+      author: remote-connect-mcp
+      labels: oauth,authentication
+      contexts: postgres
+      runInTransaction: true
+      preConditions:
+        - dbms:
+            type: postgresql
+      changes:
+        - createTable:
+            tableName: rcm_oauth_gemini_client
+            columns:
+              - column:
+                  name: config_key
+                  type: varchar(64)
+                  constraints:
+                    nullable: false
+              - column:
+                  name: client_id
+                  type: varchar(512)
+                  constraints:
+                    nullable: false
+              - column:
+                  name: client_secret_hash
+                  type: varchar(64)
+                  constraints:
+                    nullable: false
+              - column:
+                  name: secret_hint
+                  type: varchar(32)
+              - column:
+                  name: redirect_uris_json
+                  type: jsonb
+                  constraints:
+                    nullable: false
+              - column:
+                  name: created_at
+                  type: timestamptz
+                  constraints:
+                    nullable: false
+              - column:
+                  name: updated_at
+                  type: timestamptz
+                  constraints:
+                    nullable: false
+        - addPrimaryKey:
+            tableName: rcm_oauth_gemini_client
+            columnNames: config_key
+            constraintName: pk_rcm_oauth_gemini_client
+        - addUniqueConstraint:
+            tableName: rcm_oauth_gemini_client
+            columnNames: client_id
+            constraintName: uq_rcm_oauth_gemini_client_id

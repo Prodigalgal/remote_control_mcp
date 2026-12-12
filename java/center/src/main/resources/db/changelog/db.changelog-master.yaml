@@ -75,3 +75,5 @@ databaseChangeLog:
       file: db/changelog/038-allow-wildcard-machine-grants.yaml
   - include:
       file: db/changelog/039-token-machine-tool-permissions.yaml
+  - include:
+      file: db/changelog/040-gemini-oauth-clients.yaml

@@ -114,4 +114,15 @@ bad_metrics_status="$(curl --silent --show-error --max-time 5 -o /dev/null -w '%
   -H 'Authorization: Bearer wrong-admin-token' \
   "http://127.0.0.1:$port/metrics")"
 [[ "$bad_metrics_status" == "401" ]] || { echo "metrics accepted invalid Admin Token: HTTP $bad_metrics_status" >&2; exit 1; }
-printf '{"health":"ok","initialize":"ok","tools":"ok","metrics":"ok","implementation":"native","mcp":"http://127.0.0.1:%s/mcp"}\n' "$port"
+gemini_created="$(curl --silent --show-error --fail --max-time 5 \
+  -X POST "http://127.0.0.1:$port/api/v1/admin/oauth/gemini" \
+  -H 'Authorization: Bearer smoke-admin-token' \
+  -H 'Content-Type: application/json' \
+  --data '{"redirect_uris":["https://oauth-redirect.googleusercontent.com/r/smoke-app"],"rotate_secret":false}')"
+gemini_secret="$(python3 -c 'import json,sys; data=json.load(sys.stdin); assert data.get("console_configured") is True and str(data.get("client_id","")).startswith("rcm-gemini-"); print(data.get("client_secret",""))' <<<"$gemini_created")"
+[[ -n "$gemini_secret" ]] || { echo "Center did not issue a Gemini OAuth client secret" >&2; exit 1; }
+gemini_disabled="$(curl --silent --show-error --fail --max-time 5 \
+  -X DELETE "http://127.0.0.1:$port/api/v1/admin/oauth/gemini" \
+  -H 'Authorization: Bearer smoke-admin-token')"
+python3 -c 'import json,sys; data=json.load(sys.stdin); assert data.get("disabled") is True and data.get("configured") is False' <<<"$gemini_disabled"
+printf '{"health":"ok","initialize":"ok","tools":"ok","metrics":"ok","gemini_oauth":"ok","implementation":"native","mcp":"http://127.0.0.1:%s/mcp"}\n' "$port"

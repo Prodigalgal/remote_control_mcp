@@ -2,6 +2,7 @@ package com.prodigalgal.remotecontrolmcp.center;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -194,6 +195,76 @@ class PostgresIntegrationTest {
             assertThrows(McpOAuthService.OAuthException.class,
                     () -> restarted.refresh(clientId, issued.refreshToken(), resource));
         } finally {
+            jdbc.update("DELETE FROM rcm_principal WHERE principal_id = ?", principalId);
+        }
+    }
+
+    @Test
+    void consoleManagedGeminiClientPersistsAcrossRestartAndRevokesTokensOnDisable() throws Exception {
+        var beans = new StaticListableBeanFactory();
+        beans.addBean("jdbc", jdbc);
+        beans.addBean("transactions", transactions);
+        beans.addBean("access", new McpAccessService(jdbc));
+        var principals = new McpPrincipalService(beans.getBeanProvider(JdbcTemplate.class),
+                beans.getBeanProvider(TransactionTemplate.class), beans.getBeanProvider(McpAccessService.class));
+        var resource = "https://remote-control-mcp-center.example.com";
+        var redirectOne = "https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-it1";
+        var redirectTwo = "https://oauth-redirect-test.googleusercontent.com/r/user_bound_custom-mcp-it2";
+        var config = new CenterOAuthConfig(Map.of("RCM_CENTER_OAUTH_ENABLED", "true",
+                "RCM_CENTER_OAUTH_ISSUER", resource, "RCM_CENTER_OAUTH_RESOURCE", resource,
+                "RCM_CENTER_OAUTH_REFRESH_TOKEN_TTL_SECONDS", "3600"));
+        var principalId = "gemini_console_it_" + UUID.randomUUID().toString().replace("-", "");
+        try {
+            jdbc.update("DELETE FROM rcm_oauth_gemini_client WHERE config_key = ?", GeminiOAuthClientService.DEFAULT_CONFIG_KEY);
+            var gemini = new GeminiOAuthClientService(config,
+                    beans.getBeanProvider(JdbcTemplate.class), beans.getBeanProvider(TransactionTemplate.class));
+            var created = gemini.configure(List.of(redirectOne), false);
+            var clientId = created.status().clientId();
+            var secret = created.clientSecret();
+            assertNotNull(secret);
+            var storedHash = jdbc.queryForObject(
+                    "SELECT client_secret_hash FROM rcm_oauth_gemini_client WHERE config_key = ?",
+                    String.class, GeminiOAuthClientService.DEFAULT_CONFIG_KEY);
+            assertNotNull(storedHash);
+            assertEquals(64, storedHash.length());
+            assertFalse(storedHash.equals(secret));
+
+            var source = principals.issue(new McpPrincipalService.IssueRequest(principalId, "Gemini Console IT",
+                    7200L, Set.of("mcp:read"), Map.of("oauth-it-machine", Set.of("task_read"))));
+            var restartedGemini = new GeminiOAuthClientService(config,
+                    beans.getBeanProvider(JdbcTemplate.class), beans.getBeanProvider(TransactionTemplate.class));
+            beans.addBean("geminiClients", restartedGemini);
+            var restartedOAuth = new McpOAuthService(config, principals,
+                    beans.getBeanProvider(JdbcTemplate.class), beans.getBeanProvider(TransactionTemplate.class),
+                    beans.getBeanProvider(GeminiOAuthClientService.class));
+            assertTrue(restartedOAuth.geminiConfigured());
+            assertTrue(restartedOAuth.authenticateClient(clientId, secret));
+
+            var verifier = "postgres-console-gemini-verifier-with-more-than-forty-three-chars";
+            var challenge = Base64.getUrlEncoder().withoutPadding().encodeToString(
+                    MessageDigest.getInstance("SHA-256").digest(verifier.getBytes(StandardCharsets.US_ASCII)));
+            var code = restartedOAuth.issueAuthorizationCode(clientId, redirectOne, challenge, "S256",
+                    "mcp:read offline_access", resource, source.token());
+            var issued = restartedOAuth.exchangeAuthorizationCode(clientId, redirectOne, code.code(), verifier, resource);
+            assertEquals("bearer", issued.tokenType());
+            assertTrue(restartedOAuth.resolve(issued.accessToken()).isPresent());
+
+            // Updating redirect URIs preserves fixed client_id and original secret across restarts.
+            var updated = restartedGemini.configure(List.of(redirectOne, redirectTwo), false);
+            assertEquals(clientId, updated.status().clientId());
+            assertNull(updated.clientSecret());
+            assertTrue(restartedOAuth.validClientRedirect(clientId, redirectTwo));
+            assertTrue(restartedOAuth.authenticateClient(clientId, secret));
+
+            // Disabling deletes the client row and revokes its OAuth tokens in PostgreSQL.
+            assertEquals(clientId, restartedGemini.disable().orElseThrow());
+            assertFalse(restartedOAuth.geminiConfigured());
+            assertFalse(restartedOAuth.authenticateClient(clientId, secret));
+            assertTrue(restartedOAuth.resolve(issued.accessToken()).isEmpty());
+            assertThrows(McpOAuthService.OAuthException.class,
+                    () -> restartedOAuth.refresh(clientId, issued.refreshToken(), resource));
+        } finally {
+            jdbc.update("DELETE FROM rcm_oauth_gemini_client WHERE config_key = ?", GeminiOAuthClientService.DEFAULT_CONFIG_KEY);
             jdbc.update("DELETE FROM rcm_principal WHERE principal_id = ?", principalId);
         }
     }

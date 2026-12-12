@@ -117,10 +117,16 @@ export interface AuditBehaviorMeta {
 export function getAuditBehaviorMeta(eventType: string): AuditBehaviorMeta {
   const type = eventType.toLowerCase()
 
+  if (type === 'oauth.gemini.disable' || (type.startsWith('oauth.') && type.includes('disable'))) {
+    return { domain: 'credential', category: 'OAuth 停用', tone: 'danger', accentColor: 'var(--accent-rose)' }
+  }
+  if (type === 'oauth.gemini.configure' || type.startsWith('oauth.')) {
+    return { domain: 'credential', category: 'OAuth 配置', tone: 'cyan', accentColor: 'var(--accent-cyan)' }
+  }
   if (type.includes('revoke')) {
     return { domain: 'credential', category: '凭证撤销', tone: 'danger', accentColor: 'var(--accent-rose)' }
   }
-  if (type.startsWith('mcp-token') || type.startsWith('mcp.token') || type.startsWith('enrollment') || type.startsWith('oauth') || type.startsWith('auth')) {
+  if (type.startsWith('mcp-token') || type.startsWith('mcp.token') || type.startsWith('enrollment') || type.startsWith('auth')) {
     return { domain: 'credential', category: '凭证签发', tone: 'good', accentColor: 'var(--accent-emerald)' }
   }
   if (type === 'task.cancel' || type.includes('.cancel')) {

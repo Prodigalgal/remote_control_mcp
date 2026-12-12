@@ -139,7 +139,10 @@ CIMD（`https://chatgpt.com/oauth/client.json`）。
 
 ### Gemini OAuth 客户端
 
-Center 可选提供一个预注册的 Google 客户端。由管理员生成独立且难以猜测的客户端 ID 和高强度密钥；它们是 **Center 签发给 Google 的客户端凭据**，不是 Google Cloud 签发的 API 凭据，也不是 Console 签发的用户 RCM 连接凭证。三个设置必须同时提供，缺项或回调格式不合法会使 Center 启动失败；完全不设置则 Gemini 客户端关闭，现有 ChatGPT 接入不受影响。
+Center 同时支持两种方式配置预注册的 Google OAuth 客户端（两者均受相同的 Google 官方 HTTPS 精确回调校验约束，且互不影响）：
+
+- **方式一（推荐 · Console 零终端托管）**：管理员登录 Console 后，在「访问控制 → 接入指引 → OAuth → Gemini 网页端」直接粘贴 Google 为应用生成的完整回调 URI 并保存。Center 通过 `/api/v1/admin/oauth/gemini` 自动生成固定的 `Client ID` 和高强度 `Client Secret`，仅将 Secret 的 SHA-256 摘要持久化到 PostgreSQL `rcm_oauth_gemini_client` 表中并立即热生效，无需改 Secret 或重启 Center；后续仅更新回调列表时保持 `Client ID`/`Secret` 固定不变，轮换 Secret 或停用时同步刷新/吊销关联的 Gemini OAuth 令牌。
+- **方式二（可选 · 环境变量 / Kubernetes Secret 静态配置）**：由管理员生成独立且难以猜测的客户端 ID 和高强度密钥；它们是 **Center 签发给 Google 的客户端凭据**，不是 Google Cloud 签发的 API 凭据，也不是 Console 签发的用户 RCM 连接凭证。三个设置必须同时提供，缺项或回调格式不合法会使 Center 启动失败；完全不设置则静态配置关闭，现有 ChatGPT 和 Console 托管接入不受影响。
 
 ```text
 RCM_CENTER_OAUTH_GEMINI_CLIENT_ID=<generated-client-id>
