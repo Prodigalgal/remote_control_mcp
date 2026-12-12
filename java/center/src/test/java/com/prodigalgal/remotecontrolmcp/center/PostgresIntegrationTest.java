@@ -834,7 +834,8 @@ class PostgresIntegrationTest {
     @Test
     void machineMetadataPersistsAcrossRestartAndHeartbeatsAndGrantUnionResolves() {
         var registry = AgentRegistry.forTest("meta-enroll", jdbc);
-        var registered = registry.register(new RegisterRequest("meta-agent-" + UUID.randomUUID().toString().substring(0, 6),
+        var agentName = "meta-agent-" + UUID.randomUUID().toString().substring(0, 6);
+        var registered = registry.register(new RegisterRequest(agentName,
                 "host-meta", "host-meta", "linux", "amd64", "v2.0.0", "/srv",
                 List.of("command", "files", "desktop")), "meta-enroll");
         var principalId = "meta_it_" + UUID.randomUUID().toString().replace("-", "");
@@ -848,7 +849,7 @@ class PostgresIntegrationTest {
             // Subsequent Agent heartbeats must NOT wipe out Console-managed tags/description.
             registry.poll(registered.machineId(), registered.token(),
                     new PollRequest(List.of(), 1, List.of("command", "files"),
-                            new AgentMetadata("meta-agent", "host-meta", "host-meta", "linux", "amd64",
+                            new AgentMetadata(agentName, "host-meta", "host-meta", "linux", "amd64",
                                     "v2.0.1", "/srv", List.of("command", "files"))));
 
             // A fresh AgentRegistry instance (simulating Center restart) must read the persisted metadata.
