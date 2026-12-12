@@ -693,20 +693,25 @@ public class McpConfiguration {
                 "error", Map.of("type", "string")),
                 List.of("id", "machine_id", "kind", "status", "change_seq"));
         task.put("additionalProperties", true);
-        var output = modelSchema(Map.ofEntries(
-                Map.entry("text", Map.of("type", "string")),
-                Map.entry("data", Map.of("type", "object", "additionalProperties", true)),
-                Map.entry("cursor", Map.of("type", "integer")),
-                Map.entry("next_cursor", Map.of("type", "integer")),
-                Map.entry("more", Map.of("type", "boolean")),
-                Map.entry("total_bytes", Map.of("type", "integer")),
-                Map.entry("omitted_bytes", Map.of("type", "integer")),
-                Map.entry("encoding", Map.of("const", "UTF-8")),
-                Map.entry("source_encoding", Map.of("type", "string")),
-                Map.entry("decoding_error", Map.of("type", "boolean")),
-                Map.entry("pending_bytes", Map.of("type", "integer"))),
-                List.of("cursor", "next_cursor", "more"));
-        output.put("oneOf", exclusiveFields("text", "data"));
+        var hasStructuredData = "browser".equals(toolName) || "task_read".equals(toolName);
+        var outputProps = new LinkedHashMap<String, Object>();
+        outputProps.put("text", Map.of("type", "string"));
+        if (hasStructuredData) {
+            outputProps.put("data", Map.of("type", "object", "additionalProperties", true));
+        }
+        outputProps.put("cursor", Map.of("type", "integer"));
+        outputProps.put("next_cursor", Map.of("type", "integer"));
+        outputProps.put("more", Map.of("type", "boolean"));
+        outputProps.put("total_bytes", Map.of("type", "integer"));
+        outputProps.put("omitted_bytes", Map.of("type", "integer"));
+        outputProps.put("encoding", Map.of("const", "UTF-8"));
+        outputProps.put("source_encoding", Map.of("type", "string"));
+        outputProps.put("decoding_error", Map.of("type", "boolean"));
+        outputProps.put("pending_bytes", Map.of("type", "integer"));
+        var output = modelSchema(outputProps, List.of("cursor", "next_cursor", "more"));
+        if (hasStructuredData) {
+            output.put("oneOf", exclusiveFields("text", "data"));
+        }
         var transfer = modelSchema(Map.of(
                 "transfer_id", Map.of("type", "string"),
                 "artifact_id", Map.of("type", "string"),

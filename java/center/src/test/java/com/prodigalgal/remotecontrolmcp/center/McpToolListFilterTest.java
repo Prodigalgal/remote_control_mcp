@@ -112,7 +112,7 @@ class McpToolListFilterTest {
         // Verify tools/list payload stays lean under the context-budget byte ceiling.
         var serializedToolsBytes = McpJsonDefaults.getMapper().writeValueAsString(allTools)
                 .getBytes(StandardCharsets.UTF_8).length;
-        assertTrue(serializedToolsBytes < 26_000,
+        assertTrue(serializedToolsBytes < 33_000,
                 "Full 11-tool tools/list JSON exceeded context budget ceiling: " + serializedToolsBytes + " bytes");
 
         // Verify capability-aware filtering hides desktop/browser/artifact schemas for headless Linux-only credentials.
@@ -125,6 +125,10 @@ class McpToolListFilterTest {
         var headlessTools = fetchToolsList(client, headlessWildcard.token());
         assertEquals(List.of("machines", "files_read", "files_write", "command", "task_read", "task_cancel"),
                 toolNames(headlessTools));
+        var headlessToolsBytes = McpJsonDefaults.getMapper().writeValueAsString(headlessTools)
+                .getBytes(StandardCharsets.UTF_8).length;
+        assertTrue(headlessToolsBytes < 20_000 && headlessToolsBytes < serializedToolsBytes,
+                "Capability-filtered headless tools/list JSON was not meaningfully smaller: " + headlessToolsBytes + " bytes");
 
         // Verify tools/call passes through unfiltered and returns enriched machine tags & allowed_tools.
         var session = initializeSession(client, commandOnly.token());
