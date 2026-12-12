@@ -291,7 +291,8 @@ public final class AgentRegistry {
 
     static List<String> normalizeTags(List<String> rawTags) {
         if (rawTags == null || rawTags.isEmpty()) return List.of();
-        var result = new java.util.LinkedHashSet<String>();
+        var seen = new java.util.HashSet<String>();
+        var result = new ArrayList<String>();
         for (var raw : rawTags) {
             if (raw == null) continue;
             var tag = raw.trim();
@@ -299,6 +300,7 @@ public final class AgentRegistry {
             if (tag.length() > 32 || tag.chars().anyMatch(Character::isISOControl)) {
                 throw new IllegalArgumentException("each machine tag must be 1..32 non-control characters");
             }
+            if (!seen.add(tag.toLowerCase(java.util.Locale.ROOT))) continue;
             result.add(tag);
             if (result.size() > 12) {
                 throw new IllegalArgumentException("at most 12 tags are allowed per machine");
