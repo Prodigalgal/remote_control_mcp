@@ -1,6 +1,6 @@
 # Remote Control MCP
 
-**让 ChatGPT、Codex 或其他 MCP 客户端操作你自己的远程机器。**
+**让任意支持标准 MCP 的 AI 客户端（Claude、Gemini、ChatGPT、Cursor、Codex、VS Code 等）安全操作你自己的远程机器。**
 
 Remote Control MCP（RCM）是一个自托管的远程控制服务，把 Windows / Linux 机器上的命令、文件、桌面和浏览器能力提供给 MCP 客户端。你可以在对话里提出任务，让模型选择机器、执行操作、观察进度并取回结果，也可以直接通过网页 Console 管理机器和文件。
 
@@ -82,27 +82,19 @@ Console 使用部署时设置的 Admin Token 登录。MCP 客户端凭证和机�
 
 文件管理和文件传输分别授权。使用长任务时还应选择该机器的“读取任务”，需要取消时选择“取消任务”。Center 每次调用都检查当前凭证的授权；撤销凭证会同时使关联的 OAuth 令牌失效。
 
-### 4. 在 ChatGPT 网页端连接
+### 4. 在任意 OAuth 2.1 客户端连接（平台无关）
 
-1. 在 ChatGPT 的 Plugins / 自定义 MCP 入口创建连接，Server URL 填 `https://<center-domain>/mcp`，认证选择 **OAuth**；如果界面要求选择客户端注册方式，使用 Center 支持的 **CIMD**。
-2. 按界面提示连接/登录。ChatGPT 打开 Center 授权页后，将刚刚创建的 RCM 连接凭证填入 **Center 授权页**，点击“授权并返回 ChatGPT”。
-3. 回到 ChatGPT，完成工具扫描并安装/启用该连接，然后在对话中选择它执行任务。
+Center 是标准的平台无关 OAuth 2.1 + MCP 服务端，完整支持三种接入方式，无需针对特定 AI 厂商修改代码：
 
-RCM 连接凭证用于换取 OAuth 令牌，不填写在 MCP 地址或 OAuth Client Secret 中。ChatGPT 的入口名称、开发者模式和可用操作受账号及工作区设置影响，当前步骤参考 [OpenAI 自定义 MCP 说明](https://developers.openai.com/api/docs/guides/custom-mcp-server)。新增工具后，在连接管理页面刷新工具定义，步骤见 [OpenAI 连接与测试说明](https://developers.openai.com/plugins/deploy/connect-chatgpt)。
+1. **标准动态客户端注册（RFC 7591 DCR，默认开启）**：Claude、Cursor、VS Code、MCP Inspector 等标准客户端只需填写 MCP 地址 `https://<center-domain>/mcp`，即可通过 `POST /oauth/register` 自动完成注册与 PKCE 授权；可在 Console「连接凭证 → 接入指引 → OAuth」实时开关或查看/撤销已注册客户端。
+2. **多客户端手动预注册（Console 管理，支持多 Google 账号 / 任意平台）**：对于要求手动填入 Client ID / Secret 的平台（例如多个独立 Google 账号的 Gemini Developer Mode，或任意第三方 Web / 桌面客户端），在 Console「连接凭证 → 接入指引 → OAuth」点击**「新增 OAuth 客户端」**即可为每个账号或平台独立创建客户端（支持任意精确 HTTPS 回调及 `http://127.0.0.1` / `http://localhost` 环回回调、机密客户端或 Public PKCE、独立轮换 Secret / 启停 / 删除，互不影响）。
+3. **ChatGPT CIMD**：在 ChatGPT 自定义 MCP 入口填写 `https://<center-domain>/mcp` 并选择 OAuth，Center 自动识别标准 CIMD 客户端并完成授权。
 
-### 5. 在 Gemini 连接
+无论采用哪种方式，浏览器打开 Center 授权页后，输入 Console 签发的 **RCM 连接凭证** 即可完成授权。RCM 连接凭证与 OAuth Client Secret 是两类不同凭据；撤销 RCM 凭证会立即使所有关联 OAuth 令牌失效。
 
-Center 支持直接在 **Console 网页端**管理预注册的 Gemini OAuth 客户端（无需登录服务器或修改 K8s Secret，也兼容通过环境变量静态配置）：
+### 5. Bearer 直连（CLI / Codex / 脚本）
 
-1. 在 [Gemini Apps Developer Mode](https://developers.google.com/connected-apps/mcp/dev-mode/usage)（`https://gemini.google.com/devmode`）或 [Google Connected Console](https://developers.google.com/connected-apps/gpc/perform-the-steps) 创建自定义 MCP 应用，复制 Google 为该应用生成的**完整回调地址**（如 `https://oauth-redirect.googleusercontent.com/r/<具体应用ID>`）。
-2. 打开 Console「连接凭证 → 接入指引 → OAuth → Gemini 网页端」，粘贴回调地址并点击**「保存并生成 Client ID / Secret」**。Center 会自动生成一对固定凭据持久化存入 PostgreSQL 并立即热生效（数据库仅存 Secret 的 SHA-256 哈希，后续更新回调地址不会变动已有凭据，需要时可一键轮换或停用）。
-3. 在 Gemini 侧选择 **Pre-registered / Manual Client Registration**，填入刚刚复制的 Client ID 和 Secret，MCP 地址为 `https://<center-domain>/mcp`。连接时在 Center 授权页输入 Console 签发的 **RCM 连接凭证**。
-
-Center 要求 Authorization Code + PKCE（S256），Google 的客户端密钥与用户的 RCM 连接凭证是两种不同的凭据。如需通过环境变量或 Kubernetes Secret 静态配置，可继续参考 [部署说明](docs/DEPLOYMENT.md)。
-
-### 6. 在其他 MCP 客户端连接
-
-支持远程 HTTP MCP 的客户端可使用相同的 `/mcp` 地址；OAuth 客户端需要被 Center 支持或配置。支持自定义认证头的客户端，也可直接使用 Console 生成的连接凭证：
+支持自定义认证头的客户端，也可直接使用 Console 生成的连接凭证：
 
 ```http
 Authorization: Bearer <Console 生成的 RCM 连接凭证>
@@ -110,9 +102,9 @@ Authorization: Bearer <Console 生成的 RCM 连接凭证>
 
 这是认证头示意，客户端配置格式按各自文档填写。OAuth 与直接 Bearer 使用同一份机器/工具授权。
 
-## MCP 工具（v2 扁平只读/写入分离面）
+## MCP 工具（v2 扁平只读/写入分离面 & 上下文预算控制）
 
-Center 会按当前连接凭证的实际权限与 Scope 动态裁剪 `tools/list`，AI 模型只会看到该凭证真实可用的工具，并附带准确的只读/变更注解（`readOnlyHint` / `destructiveHint`）：
+Center 会按当前连接凭证的实际权限、Scope 以及**已授权目标机实际具备的能力**动态裁剪 `tools/list`（例如仅授权无头 Linux 服务器时自动隐藏 `desktop_*` / `browser`），附带准确的只读/变更注解（`readOnlyHint` / `destructiveHint`），并在输出层默认执行 ANSI / `\r` 进度条净化、8 KiB 分页预算、25 条目录页、1.5 MiB 内联图片预算与 96 KiB JSON 熔断保护：
 
 | 工具 | 性质 | 用途 |
 | --- | --- | --- |

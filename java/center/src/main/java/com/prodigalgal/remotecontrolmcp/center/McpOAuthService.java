@@ -37,6 +37,7 @@ public final class McpOAuthService {
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transactions;
     private final GeminiOAuthClientService geminiClients;
+    private final OAuthClientService oauthClients;
     private final Map<String, AuthorizationCode> codes = new ConcurrentHashMap<>();
     private final Map<String, OAuthToken> accessTokens = new ConcurrentHashMap<>();
     private final Map<String, OAuthToken> refreshTokens = new ConcurrentHashMap<>();
@@ -45,7 +46,8 @@ public final class McpOAuthService {
     public McpOAuthService(CenterOAuthConfig config, McpPrincipalService principals,
                            ObjectProvider<JdbcTemplate> jdbcProvider,
                            ObjectProvider<TransactionTemplate> transactionProvider,
-                           ObjectProvider<GeminiOAuthClientService> geminiClientProvider) {
+                           ObjectProvider<GeminiOAuthClientService> geminiClientProvider,
+                           ObjectProvider<OAuthClientService> oauthClientProvider) {
         this.config = config;
         this.principals = principals;
         this.jdbc = jdbcProvider == null ? null : jdbcProvider.getIfAvailable();
@@ -53,25 +55,46 @@ public final class McpOAuthService {
         var providedGemini = geminiClientProvider == null ? null : geminiClientProvider.getIfAvailable();
         this.geminiClients = providedGemini != null ? providedGemini
                 : new GeminiOAuthClientService(config, jdbcProvider, transactionProvider);
+        var providedOAuth = oauthClientProvider == null ? null : oauthClientProvider.getIfAvailable();
+        this.oauthClients = providedOAuth != null ? providedOAuth
+                : new OAuthClientService(config, jdbcProvider, transactionProvider);
+    }
+
+    McpOAuthService(CenterOAuthConfig config, McpPrincipalService principals,
+                    ObjectProvider<JdbcTemplate> jdbcProvider,
+                    ObjectProvider<TransactionTemplate> transactionProvider,
+                    ObjectProvider<GeminiOAuthClientService> geminiClientProvider) {
+        this(config, principals, jdbcProvider, transactionProvider, geminiClientProvider, null);
     }
 
     McpOAuthService(CenterOAuthConfig config, McpPrincipalService principals,
                     ObjectProvider<JdbcTemplate> jdbcProvider,
                     ObjectProvider<TransactionTemplate> transactionProvider) {
-        this(config, principals, jdbcProvider, transactionProvider, null);
+        this(config, principals, jdbcProvider, transactionProvider, null, null);
     }
 
     McpOAuthService(CenterOAuthConfig config, McpPrincipalService principals,
                     GeminiOAuthClientService geminiClients) {
+        this(config, principals, geminiClients, new OAuthClientService(config));
+    }
+
+    McpOAuthService(CenterOAuthConfig config, McpPrincipalService principals,
+                    OAuthClientService oauthClients) {
+        this(config, principals, new GeminiOAuthClientService(config), oauthClients);
+    }
+
+    McpOAuthService(CenterOAuthConfig config, McpPrincipalService principals,
+                    GeminiOAuthClientService geminiClients, OAuthClientService oauthClients) {
         this.config = config;
         this.principals = principals;
         this.jdbc = null;
         this.transactions = null;
         this.geminiClients = geminiClients == null ? new GeminiOAuthClientService(config) : geminiClients;
+        this.oauthClients = oauthClients == null ? new OAuthClientService(config) : oauthClients;
     }
 
     McpOAuthService(CenterOAuthConfig config, McpPrincipalService principals) {
-        this(config, principals, (GeminiOAuthClientService) null);
+        this(config, principals, (GeminiOAuthClientService) null, (OAuthClientService) null);
     }
 
     /** Resolve an OAuth access token to the same principal model as opaque RCM tokens. */
@@ -185,7 +208,7 @@ public final class McpOAuthService {
                 throw new OAuthException("invalid_grant", "refresh token is invalid");
             }
             return transactions.execute(status -> {
-                if (isGeminiClient(clientId)) {
+                if (reusesRefreshToken(clientId)) {
                     ensureSourceTokenActive(stored.sourceTokenId());
                     var updated = jdbc.update("""
                             UPDATE rcm_oauth_refresh_token
@@ -212,18 +235,22 @@ public final class McpOAuthService {
             }
             ensureSourceTokenActive(stored.sourceTokenId());
             source.set(stored);
-            if (!isGeminiClient(clientId)) return null;
+            if (!reusesRefreshToken(clientId)) return null;
             var expiry = Instant.now().plus(config.refreshTokenTtl());
             if (stored.expiresAt().isAfter(expiry)) expiry = stored.expiresAt();
             return new OAuthToken(stored.token(), stored.clientId(), stored.principalId(), stored.sourceTokenId(),
                     stored.displayName(), stored.scopes(), stored.createdAt(), expiry, null, stored.principal());
         });
-        return isGeminiClient(clientId)
+        return reusesRefreshToken(clientId)
                 ? issueMemoryAccessToken(source.get(), value) : issueMemoryTokens(source.get());
     }
 
     public boolean isEnabledAndConfigured() {
         return config.enabled() && config.isConfigured();
+    }
+
+    public boolean isDcrEnabled() {
+        return oauthClients.isDcrEnabled();
     }
 
     public boolean geminiConfigured() {
@@ -234,19 +261,57 @@ public final class McpOAuthService {
         return geminiClients.isGeminiClient(clientId);
     }
 
+    public boolean isConfidentialClient(String clientId) {
+        return oauthClients.isConfidentialClient(clientId) || geminiClients.isGeminiClient(clientId);
+    }
+
+    public boolean reusesRefreshToken(String clientId) {
+        return oauthClients.reusesRefreshToken(clientId) || geminiClients.isGeminiClient(clientId);
+    }
+
+    public String clientDisplayName(String clientId) {
+        if (oauthClients.resolveActive(clientId).isPresent()) {
+            return oauthClients.displayName(clientId);
+        }
+        if (geminiClients.isGeminiClient(clientId)) return "Google";
+        return "MCP 客户端";
+    }
+
+    public List<String> formActionOrigins(String clientId, String redirectUri) {
+        return oauthClients.formActionOrigins(clientId, redirectUri);
+    }
+
+    public OAuthClientService.DcrRegistrationResult registerDynamicClient(String clientName,
+                                                                          List<String> redirectUris,
+                                                                          String tokenEndpointAuthMethod,
+                                                                          List<String> grantTypes,
+                                                                          List<String> responseTypes,
+                                                                          String clientIp) {
+        ensureEnabled();
+        return oauthClients.registerDynamicClient(clientName, redirectUris, tokenEndpointAuthMethod,
+                grantTypes, responseTypes, clientIp);
+    }
+
     public boolean validClientId(String clientId) {
-        return geminiClients.isGeminiClient(clientId) || config.validClientId(clientId);
+        return oauthClients.isValidClient(clientId) || geminiClients.isGeminiClient(clientId) || config.validClientId(clientId);
     }
 
     public boolean validClientRedirect(String clientId, String redirectUri) {
-        return geminiClients.validRedirect(clientId, redirectUri) || config.validClientRedirect(clientId, redirectUri);
+        return oauthClients.validRedirect(clientId, redirectUri)
+                || geminiClients.validRedirect(clientId, redirectUri)
+                || config.validClientRedirect(clientId, redirectUri);
     }
 
     public boolean validRedirectUri(String redirectUri) {
-        return geminiClients.isKnownRedirectUri(redirectUri) || config.validRedirectUri(redirectUri);
+        return oauthClients.isKnownRedirectUri(redirectUri)
+                || geminiClients.isKnownRedirectUri(redirectUri)
+                || config.validRedirectUri(redirectUri);
     }
 
     public boolean authenticateClient(String clientId, String clientSecret) {
+        if (oauthClients.resolveActive(clientId).isPresent()) {
+            return oauthClients.authenticate(clientId, clientSecret);
+        }
         if (geminiClients.isGeminiClient(clientId)) {
             return geminiClients.authenticate(clientId, clientSecret);
         }
@@ -471,7 +536,8 @@ public final class McpOAuthService {
     }
 
     private TokenResponse response(String access, String refresh, Instant expiry, Set<String> scopes, String clientId) {
-        return new TokenResponse(access, isGeminiClient(clientId) ? "bearer" : "Bearer",
+        var lowercaseBearer = oauthClients.usesLowercaseBearerType(clientId) || isGeminiClient(clientId);
+        return new TokenResponse(access, lowercaseBearer ? "bearer" : "Bearer",
                 Math.max(1, expiry.getEpochSecond() - Instant.now().getEpochSecond()),
                 refresh, String.join(" ", scopes));
     }

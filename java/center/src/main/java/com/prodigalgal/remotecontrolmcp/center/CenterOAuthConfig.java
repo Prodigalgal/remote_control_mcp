@@ -27,6 +27,7 @@ public final class CenterOAuthConfig {
 
     private final boolean enabled;
     private final boolean allowStaticTokenBootstrap;
+    private final boolean dcrEnabledByDefault;
     private final String issuer;
     private final String resource;
     private final Duration authorizationCodeTtl;
@@ -48,6 +49,8 @@ public final class CenterOAuthConfig {
         this.resource = normalizeBase(environment.getOrDefault("RCM_CENTER_OAUTH_RESOURCE", publicBase));
         this.allowStaticTokenBootstrap = booleanSetting(environment,
                 "RCM_CENTER_OAUTH_ALLOW_STATIC_TOKEN_BOOTSTRAP", true);
+        this.dcrEnabledByDefault = booleanSetting(environment,
+                "RCM_CENTER_OAUTH_DCR_ENABLED", true);
         this.authorizationCodeTtl = boundedSeconds(environment, "RCM_CENTER_OAUTH_AUTHORIZATION_CODE_TTL_SECONDS", 180, 30, 600);
         this.accessTokenTtl = boundedSeconds(environment, "RCM_CENTER_OAUTH_ACCESS_TOKEN_TTL_SECONDS", 3600, 300, 86400);
         this.refreshTokenTtl = boundedSeconds(environment, "RCM_CENTER_OAUTH_REFRESH_TOKEN_TTL_SECONDS", 2592000, 3600, 315360000);
@@ -69,6 +72,10 @@ public final class CenterOAuthConfig {
 
     public boolean allowStaticTokenBootstrap() {
         return allowStaticTokenBootstrap;
+    }
+
+    public boolean dcrEnabledByDefault() {
+        return dcrEnabledByDefault;
     }
 
     public String issuer() {
@@ -99,6 +106,10 @@ public final class CenterOAuthConfig {
 
     public String tokenEndpoint() {
         return issuer + "/oauth/token";
+    }
+
+    public String registrationEndpoint() {
+        return issuer + "/oauth/register";
     }
 
     public Duration authorizationCodeTtl() {

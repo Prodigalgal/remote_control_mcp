@@ -22,7 +22,11 @@ public final class RemoteControlCenterRuntimeHints implements RuntimeHintsRegist
         hints.reflection().registerType(ReleaseManifestService.class, recordMembers);
         hints.reflection().registerType(ReleaseManifestService.ManifestWire.class, recordMembers);
         hints.reflection().registerType(AdminController.ConfigureGeminiOAuthRequest.class, recordMembers);
+        hints.reflection().registerType(AdminController.CreateOAuthClientRequest.class, recordMembers);
+        hints.reflection().registerType(AdminController.UpdateOAuthClientRequest.class, recordMembers);
+        hints.reflection().registerType(AdminController.UpdateOAuthSettingsRequest.class, recordMembers);
         hints.reflection().registerType(AdminController.UpdateMachineMetadataRequest.class, recordMembers);
+        hints.reflection().registerType(McpOAuthController.DcrRequest.class, recordMembers);
         // MCP's JSON error mapper inspects Throwable#getCause when a client
         // sends a malformed session/request.  Register the base Throwable
         // methods so Native Image returns a real JSON-RPC error instead of a

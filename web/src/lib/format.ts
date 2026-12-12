@@ -117,8 +117,14 @@ export interface AuditBehaviorMeta {
 export function getAuditBehaviorMeta(eventType: string): AuditBehaviorMeta {
   const type = eventType.toLowerCase()
 
+  if (type === 'oauth.client.delete' || (type.startsWith('oauth.') && type.includes('delete'))) {
+    return { domain: 'credential', category: 'OAuth 删除', tone: 'danger', accentColor: 'var(--accent-rose)' }
+  }
   if (type === 'oauth.gemini.disable' || (type.startsWith('oauth.') && type.includes('disable'))) {
     return { domain: 'credential', category: 'OAuth 停用', tone: 'danger', accentColor: 'var(--accent-rose)' }
+  }
+  if (type === 'oauth.client.rotate' || (type.startsWith('oauth.') && type.includes('rotate'))) {
+    return { domain: 'credential', category: 'OAuth 轮换', tone: 'warning', accentColor: 'var(--accent-amber)' }
   }
   if (type === 'oauth.gemini.configure' || type.startsWith('oauth.')) {
     return { domain: 'credential', category: 'OAuth 配置', tone: 'cyan', accentColor: 'var(--accent-cyan)' }

@@ -29,13 +29,17 @@ import java.io.PrintWriter;
 import java.io.SequenceInputStream;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
@@ -43,7 +47,8 @@ import org.springframework.web.filter.OncePerRequestFilter;
 
 /**
  * Dynamically filters MCP {@code tools/list} responses per authenticated credential
- * so AI models only see the tools their token scopes and machine grants actually allow.
+ * and authorized machines' advertised capabilities so AI models only see the tools
+ * their token grants, scopes, and target machines actually support.
  *
  * <p>Non-{@code tools/list} requests (including large {@code tools/call} payloads)
  * bypass response buffering completely. Both JSON and Streamable HTTP SSE responses
@@ -57,10 +62,22 @@ public class McpToolListFilter extends OncePerRequestFilter {
 
     private final McpAuthenticationService authentication;
     private final McpAccessService access;
+    private final AgentRegistry agents;
+
+    @Autowired
+    public McpToolListFilter(McpAuthenticationService authentication, McpAccessService access,
+                             ObjectProvider<AgentRegistry> agentsProvider) {
+        this(authentication, access, agentsProvider == null ? null : agentsProvider.getIfAvailable());
+    }
 
     public McpToolListFilter(McpAuthenticationService authentication, McpAccessService access) {
+        this(authentication, access, (AgentRegistry) null);
+    }
+
+    McpToolListFilter(McpAuthenticationService authentication, McpAccessService access, AgentRegistry agents) {
         this.authentication = authentication;
         this.access = access;
+        this.agents = agents;
     }
 
     @Override
@@ -94,8 +111,7 @@ public class McpToolListFilter extends OncePerRequestFilter {
             filterChain.doFilter(new CachedBodyRequestWrapper(request, peeked, null), response);
             return;
         }
-        var grantedBuckets = access.grantedToolsForToken(principal.get().taskOrigin("tools-list"));
-        var allowedTools = Set.copyOf(McpAccessService.visibleMcpTools(grantedBuckets, principal.get().scopes(), null));
+        var allowedTools = allowedToolsFor(principal.get());
         var filteringResponse = new ToolListFilteringResponseWrapper(response, allowedTools);
         var wrappedRequest = new CachedBodyRequestWrapper(request, peeked, filteringResponse);
         try {
@@ -105,6 +121,35 @@ public class McpToolListFilter extends OncePerRequestFilter {
                 filteringResponse.flushFiltered();
             }
         }
+    }
+
+    /**
+     * Resolve visible tools for {@code tools/list}. When at least one authorized
+     * machine is registered, intersect each authorized machine's granted tools
+     * with its advertised capabilities so headless servers never waste model
+     * context on desktop/browser schemas; when no authorized machine is
+     * registered yet, fall back conservatively to token grants and scopes.
+     */
+    Set<String> allowedToolsFor(McpPrincipal principal) {
+        var origin = principal.taskOrigin("tools-list");
+        var scopes = principal.scopes();
+        var authorizedMachines = agents == null ? List.<MachineView>of()
+                : agents.listAllMachines(Instant.now()).stream()
+                        .filter(machine -> access.canReadMachine(origin, machine.id()))
+                        .toList();
+        if (authorizedMachines.isEmpty()) {
+            var grantedBuckets = access.grantedToolsForToken(origin);
+            return Set.copyOf(McpAccessService.visibleMcpTools(grantedBuckets, scopes, null));
+        }
+        var allowed = new LinkedHashSet<String>();
+        if (scopes == null || scopes.isEmpty() || scopes.contains("mcp:read")) {
+            allowed.add("machines");
+        }
+        for (var machine : authorizedMachines) {
+            var buckets = access.grantedToolsForMachine(origin, machine.id());
+            allowed.addAll(McpAccessService.visibleMcpTools(buckets, scopes, machine.capabilities()));
+        }
+        return Set.copyOf(allowed);
     }
 
     static boolean isToolsListRequest(byte[] body) {

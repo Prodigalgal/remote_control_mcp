@@ -896,6 +896,155 @@ export async function disableGeminiOAuth(token: string): Promise<GeminiOAuthConf
   return mapGeminiOAuthConfig(body)
 }
 
+export type OAuthClient = {
+  clientId: string
+  displayName: string
+  clientType: 'confidential' | 'public'
+  registrationSource: 'console' | 'dcr' | 'env'
+  secretHint: string
+  redirectUris: string[]
+  extraFormOrigins: string[]
+  refreshTokenPolicy: 'reuse' | 'rotate'
+  enabled: boolean
+  createdAt?: string
+  updatedAt?: string
+}
+
+export type OAuthClientInventory = {
+  oauthEnabled: boolean
+  dcrEnabled: boolean
+  issuer: string
+  mcpUrl: string
+  authorizeUrl: string
+  tokenUrl: string
+  registrationUrl: string
+  scopes: string[]
+  clients: OAuthClient[]
+}
+
+export type OAuthClientMutation = OAuthClient & {
+  clientSecret?: string
+}
+
+function mapOAuthClient(item: Record<string, unknown>): OAuthClient {
+  const rawType = String(item.client_type ?? 'confidential').toLowerCase()
+  const rawSource = String(item.registration_source ?? 'console').toLowerCase()
+  const rawPolicy = String(item.refresh_token_policy ?? 'reuse').toLowerCase()
+  return {
+    clientId: String(item.client_id ?? ''),
+    displayName: String(item.display_name ?? ''),
+    clientType: rawType === 'public' ? 'public' : 'confidential',
+    registrationSource: rawSource === 'dcr' ? 'dcr' : rawSource === 'env' ? 'env' : 'console',
+    secretHint: String(item.secret_hint ?? ''),
+    redirectUris: Array.isArray(item.redirect_uris) ? item.redirect_uris.map(String) : [],
+    extraFormOrigins: Array.isArray(item.extra_form_origins) ? item.extra_form_origins.map(String) : [],
+    refreshTokenPolicy: rawPolicy === 'rotate' ? 'rotate' : 'reuse',
+    enabled: item.enabled === undefined ? true : Boolean(item.enabled),
+    createdAt: item.created_at ? String(item.created_at) : undefined,
+    updatedAt: item.updated_at ? String(item.updated_at) : undefined,
+  }
+}
+
+function mapOAuthInventory(body: Record<string, unknown>): OAuthClientInventory {
+  return {
+    oauthEnabled: body.oauth_enabled === undefined ? true : Boolean(body.oauth_enabled),
+    dcrEnabled: body.dcr_enabled === undefined ? true : Boolean(body.dcr_enabled),
+    issuer: String(body.issuer ?? ''),
+    mcpUrl: String(body.mcp_url ?? ''),
+    authorizeUrl: String(body.authorize_url ?? ''),
+    tokenUrl: String(body.token_url ?? ''),
+    registrationUrl: String(body.registration_url ?? ''),
+    scopes: Array.isArray(body.scopes) && body.scopes.length > 0
+      ? body.scopes.map(String)
+      : ['mcp:read', 'mcp:execute', 'offline_access'],
+    clients: Array.isArray(body.clients)
+      ? body.clients.map((entry) => mapOAuthClient(entry as Record<string, unknown>))
+      : [],
+  }
+}
+
+export async function listOAuthClients(token: string): Promise<OAuthClientInventory> {
+  const body = await request<Record<string, unknown>>('/api/v1/admin/oauth/clients', token)
+  return mapOAuthInventory(body)
+}
+
+export async function createOAuthClient(
+  token: string,
+  payload: {
+    display_name: string
+    client_type: 'confidential' | 'public'
+    redirect_uris: string[]
+    extra_form_origins?: string[]
+    refresh_token_policy?: 'reuse' | 'rotate'
+  },
+): Promise<OAuthClientMutation> {
+  const body = await request<Record<string, unknown>>('/api/v1/admin/oauth/clients', token, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+  return {
+    ...mapOAuthClient(body),
+    clientSecret: body.client_secret ? String(body.client_secret) : undefined,
+  }
+}
+
+export async function updateOAuthClient(
+  token: string,
+  clientId: string,
+  payload: {
+    display_name?: string
+    redirect_uris?: string[]
+    extra_form_origins?: string[]
+    refresh_token_policy?: 'reuse' | 'rotate'
+    enabled?: boolean
+  },
+): Promise<OAuthClient> {
+  const body = await request<Record<string, unknown>>(
+    `/api/v1/admin/oauth/clients/${encodeURIComponent(clientId)}`,
+    token,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+  )
+  return mapOAuthClient(body)
+}
+
+export async function rotateOAuthClientSecret(token: string, clientId: string): Promise<OAuthClientMutation> {
+  const body = await request<Record<string, unknown>>(
+    `/api/v1/admin/oauth/clients/${encodeURIComponent(clientId)}/rotate-secret`,
+    token,
+    { method: 'POST' },
+  )
+  return {
+    ...mapOAuthClient(body),
+    clientSecret: body.client_secret ? String(body.client_secret) : undefined,
+  }
+}
+
+export async function deleteOAuthClient(token: string, clientId: string): Promise<{ clientId: string; deleted: boolean }> {
+  const body = await request<Record<string, unknown>>(
+    `/api/v1/admin/oauth/clients/${encodeURIComponent(clientId)}`,
+    token,
+    { method: 'DELETE' },
+  )
+  return { clientId: String(body.client_id ?? clientId), deleted: Boolean(body.deleted) }
+}
+
+export async function updateOAuthSettings(
+  token: string,
+  payload: { dcr_enabled: boolean },
+): Promise<OAuthClientInventory> {
+  const body = await request<Record<string, unknown>>('/api/v1/admin/oauth/settings', token, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+  return mapOAuthInventory(body)
+}
+
 function mapSession(item: Record<string, unknown>): ExecutionSession { return { principalId: String(item.principal_id ?? ''), sessionId: String(item.session_id ?? ''), conversationId: String(item.conversation_id ?? ''), machineId: String(item.machine_id ?? ''), status: String(item.status ?? ''), lastSeenAt: item.last_seen_at as string | undefined, expiresAt: item.expires_at as string | undefined, capability: item.capability as string | undefined, laneMode: item.lane_mode as string | undefined } }
 
 export async function listExecutionSessions(token: string, principalId = ''): Promise<ExecutionSession[]> { const suffix = principalId.trim() ? `&principalId=${encodeURIComponent(principalId.trim())}` : ''; const body = await request<{ items?: Array<Record<string, unknown>> }>(`/api/v1/admin/execution-sessions?offset=0&limit=200${suffix}`, token); return (body.items ?? []).map(mapSession) }

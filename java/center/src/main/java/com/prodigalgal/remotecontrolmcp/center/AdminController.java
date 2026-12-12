@@ -50,6 +50,7 @@ public final class AdminController {
     private final ArtifactTransferService transfers;
     private final ReleaseManifestService manifests;
     private final GeminiOAuthClientService geminiOAuth;
+    private final OAuthClientService oauthClients;
     private final McpOAuthService oauth;
 
     @org.springframework.beans.factory.annotation.Autowired
@@ -65,6 +66,7 @@ public final class AdminController {
                            ObjectProvider<ArtifactTransferService> transferProvider,
                            ObjectProvider<ReleaseManifestService> manifestProvider,
                            ObjectProvider<GeminiOAuthClientService> geminiOAuthProvider,
+                           ObjectProvider<OAuthClientService> oauthClientProvider,
                            ObjectProvider<McpOAuthService> oauthProvider) {
         this.tokens = tokens;
         this.agents = agents;
@@ -83,7 +85,27 @@ public final class AdminController {
         this.transfers = transferProvider == null ? null : transferProvider.getIfAvailable();
         this.manifests = manifestProvider == null ? null : manifestProvider.getIfAvailable();
         this.geminiOAuth = geminiOAuthProvider == null ? null : geminiOAuthProvider.getIfAvailable();
+        this.oauthClients = oauthClientProvider == null ? null : oauthClientProvider.getIfAvailable();
         this.oauth = oauthProvider == null ? null : oauthProvider.getIfAvailable();
+    }
+
+    /** Compatibility constructor used by focused tests without generic OAuthClientService. */
+    AdminController(CenterTokenConfig tokens, AgentRegistry agents, TaskService tasks,
+                    McpPrincipalService principals, ExecutionSessionService sessions,
+                    EnrollmentTokenService enrollments, UpgradeService upgrades,
+                    AgentConfigurationService configurations, CenterAsyncExecutor async,
+                    ObjectProvider<AgentWakeRegistry> wakeProvider,
+                    ObjectProvider<TaskChangeRegistry> changeProvider,
+                    ObjectProvider<ReleaseCatalogService> releaseProvider,
+                    ObjectProvider<AuditService> auditProvider,
+                    ObjectProvider<McpQuotaService> quotaProvider,
+                    ObjectProvider<ArtifactTransferService> transferProvider,
+                    ObjectProvider<ReleaseManifestService> manifestProvider,
+                    ObjectProvider<GeminiOAuthClientService> geminiOAuthProvider,
+                    ObjectProvider<McpOAuthService> oauthProvider) {
+        this(tokens, agents, tasks, principals, sessions, enrollments, upgrades, configurations, async,
+                wakeProvider, changeProvider, releaseProvider, auditProvider, quotaProvider,
+                transferProvider, manifestProvider, geminiOAuthProvider, null, oauthProvider);
     }
 
     /** Construction overload used by focused controller tests. */
@@ -91,7 +113,7 @@ public final class AdminController {
                     EnrollmentTokenService enrollments, UpgradeService upgrades,
                     AgentConfigurationService configurations, CenterAsyncExecutor async) {
         this(tokens, agents, tasks, null, null, enrollments, upgrades, configurations, async,
-                null, null, null, null, null, null, null, null, null);
+                null, null, null, null, null, null, null, null, null, null);
     }
 
     /**
@@ -601,7 +623,164 @@ public final class AdminController {
         return result;
     }
 
-    /** Bounded execution-session projection for recovery and support tooling. */
+    /** List all vendor-agnostic OAuth clients (Console pre-registered, DCR, env) and runtime settings. */
+    @GetMapping("/oauth/clients")
+    public CompletableFuture<ResponseEntity<?>> listOAuthClients(
+            @RequestHeader(value = "Authorization", required = false) String authorization) {
+        return execute(() -> {
+            authenticate(authorization);
+            if (oauthClients == null) throw new IllegalStateException("OAuth client service is unavailable");
+            return noStore(oauthInventoryPayload(oauthClients.inventory()));
+        });
+    }
+
+    /** Create a new Console-managed OAuth client (multi-account Gemini, custom web, or local PKCE). */
+    @PostMapping("/oauth/clients")
+    public CompletableFuture<ResponseEntity<?>> createOAuthClient(
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @RequestBody(required = false) CreateOAuthClientRequest request) {
+        return execute(() -> {
+            authenticate(authorization);
+            if (oauthClients == null) throw new IllegalStateException("OAuth client service is unavailable");
+            var body = request == null ? new CreateOAuthClientRequest("", "confidential", java.util.List.of(), java.util.List.of(), "reuse") : request;
+            var result = oauthClients.createConsoleClient(
+                    body.displayName(), body.clientType(), body.redirectUris(),
+                    body.extraFormOrigins(), body.refreshTokenPolicy());
+            signalChange();
+            if (audit != null) {
+                audit.record("oauth.client.create", "admin", null, null, "medium", "accepted",
+                        "client_id=" + result.client().clientId()
+                                + ",type=" + result.client().clientType()
+                                + ",redirect_count=" + result.client().redirectUris().size());
+            }
+            var payload = oauthClientPayload(result.client());
+            if (result.clientSecret() != null && !result.clientSecret().isEmpty()) {
+                payload.put("client_secret", result.clientSecret());
+            }
+            return ResponseEntity.status(HttpStatus.CREATED).header("Cache-Control", "no-store").body(payload);
+        });
+    }
+
+    /** Update one OAuth client's name, callbacks, CSP origins, refresh policy, or enabled flag without rotating secret. */
+    @PutMapping("/oauth/clients/{clientId}")
+    public CompletableFuture<ResponseEntity<?>> updateOAuthClient(
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @PathVariable String clientId,
+            @RequestBody(required = false) UpdateOAuthClientRequest request) {
+        return execute(() -> {
+            authenticate(authorization);
+            if (oauthClients == null) throw new IllegalStateException("OAuth client service is unavailable");
+            var body = request == null ? new UpdateOAuthClientRequest(null, null, null, null, null) : request;
+            var updated = oauthClients.updateClient(
+                    clientId, body.displayName(), body.redirectUris(),
+                    body.extraFormOrigins(), body.refreshTokenPolicy(), body.enabled());
+            if (updated.tokensRevoked() && oauth != null) {
+                oauth.revokeClientTokens(updated.client().clientId());
+            }
+            signalChange();
+            if (audit != null) {
+                audit.record("oauth.client.update", "admin", null, null, "medium", "accepted",
+                        "client_id=" + updated.client().clientId()
+                                + ",enabled=" + updated.client().enabled()
+                                + ",redirect_count=" + updated.client().redirectUris().size());
+            }
+            return noStore(oauthClientPayload(updated.client()));
+        });
+    }
+
+    /** Rotate client_secret for a single confidential OAuth client without impacting other clients. */
+    @PostMapping("/oauth/clients/{clientId}/rotate-secret")
+    public CompletableFuture<ResponseEntity<?>> rotateOAuthClientSecret(
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @PathVariable String clientId) {
+        return execute(() -> {
+            authenticate(authorization);
+            if (oauthClients == null) throw new IllegalStateException("OAuth client service is unavailable");
+            var rotated = oauthClients.rotateSecret(clientId);
+            signalChange();
+            if (audit != null) {
+                audit.record("oauth.client.rotate", "admin", null, null, "medium", "accepted",
+                        "client_id=" + rotated.client().clientId());
+            }
+            var payload = oauthClientPayload(rotated.client());
+            if (rotated.clientSecret() != null) {
+                payload.put("client_secret", rotated.clientSecret());
+            }
+            return noStore(payload);
+        });
+    }
+
+    /** Delete one OAuth client and revoke only that client's active OAuth tokens. */
+    @DeleteMapping("/oauth/clients/{clientId}")
+    public CompletableFuture<ResponseEntity<?>> deleteOAuthClient(
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @PathVariable String clientId) {
+        return execute(() -> {
+            authenticate(authorization);
+            if (oauthClients == null) throw new IllegalStateException("OAuth client service is unavailable");
+            var deleted = oauthClients.deleteClient(clientId);
+            if (deleted) {
+                if (oauth != null) oauth.revokeClientTokens(clientId);
+                signalChange();
+            }
+            if (audit != null) {
+                audit.record("oauth.client.delete", "admin", null, null, "medium",
+                        deleted ? "accepted" : "not_found", "client_id=" + clientId);
+            }
+            return noStore(Map.of("client_id", clientId, "deleted", deleted));
+        });
+    }
+
+    /** Toggle dynamic client registration (RFC 7591 POST /oauth/register) without restarting Center. */
+    @PutMapping("/oauth/settings")
+    public CompletableFuture<ResponseEntity<?>> updateOAuthSettings(
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @RequestBody(required = false) UpdateOAuthSettingsRequest request) {
+        return execute(() -> {
+            authenticate(authorization);
+            if (oauthClients == null) throw new IllegalStateException("OAuth client service is unavailable");
+            if (request == null || request.dcrEnabled() == null) {
+                throw new IllegalArgumentException("dcr_enabled is required");
+            }
+            var enabled = oauthClients.setDcrEnabled(request.dcrEnabled());
+            signalChange();
+            if (audit != null) {
+                audit.record("oauth.settings.update", "admin", null, null, "medium", "accepted",
+                        "dcr_enabled=" + enabled);
+            }
+            return noStore(oauthInventoryPayload(oauthClients.inventory()));
+        });
+    }
+
+    private static Map<String, Object> oauthInventoryPayload(OAuthClientService.InventoryView inventory) {
+        var result = new LinkedHashMap<String, Object>();
+        result.put("oauth_enabled", inventory.oauthEnabled());
+        result.put("dcr_enabled", inventory.dcrEnabled());
+        result.put("issuer", inventory.issuer());
+        result.put("mcp_url", inventory.mcpUrl());
+        result.put("authorize_url", inventory.authorizeUrl());
+        result.put("token_url", inventory.tokenUrl());
+        result.put("registration_url", inventory.registrationUrl());
+        result.put("scopes", inventory.scopes());
+        result.put("clients", inventory.clients().stream().map(AdminController::oauthClientPayload).toList());
+        return result;
+    }
+
+    private static Map<String, Object> oauthClientPayload(OAuthClientService.ClientView client) {
+        var result = new LinkedHashMap<String, Object>();
+        result.put("client_id", client.clientId());
+        result.put("display_name", client.displayName());
+        result.put("client_type", client.clientType());
+        result.put("registration_source", client.registrationSource());
+        result.put("secret_hint", client.secretHint());
+        result.put("redirect_uris", client.redirectUris());
+        result.put("extra_form_origins", client.extraFormOrigins());
+        result.put("refresh_token_policy", client.refreshTokenPolicy());
+        result.put("enabled", client.enabled());
+        result.put("created_at", client.createdAt() == null ? "" : client.createdAt().toString());
+        result.put("updated_at", client.updatedAt() == null ? "" : client.updatedAt().toString());
+        return result;
+    }
     @GetMapping("/execution-sessions")
     public CompletableFuture<ResponseEntity<?>> executionSessions(
             @RequestHeader(value = "Authorization", required = false) String authorization,
@@ -851,6 +1030,26 @@ public final class AdminController {
     public record ConfigureGeminiOAuthRequest(
             @JsonProperty("redirect_uris") java.util.List<String> redirectUris,
             @JsonProperty("rotate_secret") Boolean rotateSecret) {
+    }
+
+    public record CreateOAuthClientRequest(
+            @JsonProperty("display_name") String displayName,
+            @JsonProperty("client_type") String clientType,
+            @JsonProperty("redirect_uris") java.util.List<String> redirectUris,
+            @JsonProperty("extra_form_origins") java.util.List<String> extraFormOrigins,
+            @JsonProperty("refresh_token_policy") String refreshTokenPolicy) {
+    }
+
+    public record UpdateOAuthClientRequest(
+            @JsonProperty("display_name") String displayName,
+            @JsonProperty("redirect_uris") java.util.List<String> redirectUris,
+            @JsonProperty("extra_form_origins") java.util.List<String> extraFormOrigins,
+            @JsonProperty("refresh_token_policy") String refreshTokenPolicy,
+            Boolean enabled) {
+    }
+
+    public record UpdateOAuthSettingsRequest(
+            @JsonProperty("dcr_enabled") Boolean dcrEnabled) {
     }
 
     public record UpdateMachineMetadataRequest(

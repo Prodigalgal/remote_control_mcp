@@ -131,4 +131,14 @@ gemini_disabled="$(curl --silent --show-error --fail --max-time 5 \
   -X DELETE "http://127.0.0.1:$port/api/v1/admin/oauth/gemini" \
   -H 'Authorization: Bearer smoke-admin-token')"
 python3 -c 'import json,sys; data=json.load(sys.stdin); assert data.get("disabled") is True and data.get("configured") is False' <<<"$gemini_disabled"
-printf '{"health":"ok","initialize":"ok","tools":"ok","metrics":"ok","gemini_oauth":"ok","implementation":"native","mcp":"http://127.0.0.1:%s/mcp"}\n' "$port"
+oauth_created="$(curl --silent --show-error --fail --max-time 5 \
+  -X POST "http://127.0.0.1:$port/api/v1/admin/oauth/clients" \
+  -H 'Authorization: Bearer smoke-admin-token' \
+  -H 'Content-Type: application/json' \
+  --data '{"display_name":"Smoke OAuth","client_type":"confidential","redirect_uris":["https://client.example.test/callback"],"refresh_token_policy":"reuse"}')"
+oauth_client_id="$(python3 -c 'import json,sys; data=json.load(sys.stdin); cid=str(data.get("client_id","")); assert cid.startswith("rcm-oauth-") and data.get("client_secret"); print(cid)' <<<"$oauth_created")"
+oauth_deleted="$(curl --silent --show-error --fail --max-time 5 \
+  -X DELETE "http://127.0.0.1:$port/api/v1/admin/oauth/clients/$oauth_client_id" \
+  -H 'Authorization: Bearer smoke-admin-token')"
+python3 -c 'import json,sys; data=json.load(sys.stdin); assert data.get("deleted") is True' <<<"$oauth_deleted"
+printf '{"health":"ok","initialize":"ok","tools":"ok","metrics":"ok","gemini_oauth":"ok","oauth_clients":"ok","implementation":"native","mcp":"http://127.0.0.1:%s/mcp"}\n' "$port"
