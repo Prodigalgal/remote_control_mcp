@@ -831,6 +831,57 @@ class PostgresIntegrationTest {
         }
     }
 
+    @Test
+    void machineMetadataPersistsAcrossRestartAndHeartbeatsAndGrantUnionResolves() {
+        var registry = AgentRegistry.forTest("meta-enroll", jdbc);
+        var registered = registry.register(new RegisterRequest("meta-agent-" + UUID.randomUUID().toString().substring(0, 6),
+                "host-meta", "host-meta", "linux", "amd64", "v2.0.0", "/srv",
+                List.of("command", "files", "desktop")), "meta-enroll");
+        var principalId = "meta_it_" + UUID.randomUUID().toString().replace("-", "");
+        var tokenId = "meta-tok-" + UUID.randomUUID().toString().substring(0, 8);
+        try {
+            var updated = registry.updateMachineMetadata(registered.machineId(),
+                    List.of("主力开发机", "gpu", "GPU"), "负责 Java 25 编译与容器部署");
+            assertEquals(List.of("主力开发机", "gpu"), updated.tags());
+            assertEquals("负责 Java 25 编译与容器部署", updated.description());
+
+            // Subsequent Agent heartbeats must NOT wipe out Console-managed tags/description.
+            registry.poll(registered.machineId(), registered.token(),
+                    new PollRequest(List.of(), 1, List.of("command", "files"),
+                            new AgentMetadata("meta-agent", "host-meta", "host-meta", "linux", "amd64",
+                                    "v2.0.1", "/srv", List.of("command", "files"))));
+
+            // A fresh AgentRegistry instance (simulating Center restart) must read the persisted metadata.
+            var restarted = AgentRegistry.forTest("meta-enroll", jdbc);
+            var reloaded = restarted.findMachine(registered.machineId(), Instant.now()).orElseThrow();
+            assertEquals(List.of("主力开发机", "gpu"), reloaded.tags());
+            assertEquals("负责 Java 25 编译与容器部署", reloaded.description());
+
+            jdbc.update("""
+                    INSERT INTO rcm_principal(principal_id, kind, display_name, status, created_at, updated_at)
+                    VALUES (?, 'user', 'Meta user', 'active', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                    """, principalId);
+            jdbc.update("""
+                    INSERT INTO rcm_mcp_token(token_id, principal_id, token_hash, display_name, scope_json,
+                                              expires_at, revoked_at, created_at)
+                    VALUES (?, ?, ?, 'Meta token', '["mcp:read","mcp:execute"]'::jsonb, NULL, NULL, CURRENT_TIMESTAMP)
+                    """, tokenId, principalId, UUID.randomUUID().toString().replace("-", "").repeat(2));
+            var access = new McpAccessService(jdbc);
+            access.grantTokenMachines(tokenId, Map.of(registered.machineId(), Set.of("command", "files")));
+            var origin = new TaskOrigin(principalId, tokenId, "meta-conn");
+            assertEquals(Set.of("command", "files"), access.grantedToolsForToken(origin));
+            assertEquals(Set.of("command", "files"), access.grantedToolsForMachine(origin, registered.machineId()));
+            assertEquals(List.of("files_read", "files_write", "command"),
+                    McpAccessService.visibleMcpTools(access.grantedToolsForMachine(origin, registered.machineId()),
+                            Set.of("mcp:read", "mcp:execute"), reloaded.capabilities()));
+        } finally {
+            jdbc.update("DELETE FROM rcm_mcp_token_machine_grant WHERE token_id = ?", tokenId);
+            jdbc.update("DELETE FROM rcm_mcp_token WHERE token_id = ?", tokenId);
+            jdbc.update("DELETE FROM rcm_principal WHERE principal_id = ?", principalId);
+            jdbc.update("DELETE FROM rcm_agent WHERE agent_id = ?", registered.machineId());
+        }
+    }
+
     private UpgradeService postgresUpgrades(AgentRegistry registry) {
         var beans = new StaticListableBeanFactory();
         beans.addBean("jdbc", jdbc); beans.addBean("transactions", transactions);

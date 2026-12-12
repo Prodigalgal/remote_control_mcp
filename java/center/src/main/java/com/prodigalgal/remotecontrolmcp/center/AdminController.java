@@ -138,6 +138,24 @@ public final class AdminController {
         });
     }
 
+    /** Update operator-owned semantic tags and description so AI can disambiguate machines. */
+    @PutMapping("/machines/{machineId}/metadata")
+    public CompletableFuture<ResponseEntity<?>> updateMachineMetadata(
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @PathVariable String machineId,
+            @RequestBody(required = false) UpdateMachineMetadataRequest request) {
+        return execute(() -> {
+            authenticate(authorization);
+            var body = request == null ? new UpdateMachineMetadataRequest(java.util.List.of(), "") : request;
+            var updated = agents.updateMachineMetadata(machineId, body.tags(), body.description());
+            if (audit != null) {
+                audit.record("agent.metadata.update", "admin", updated.id(), null, "low", "accepted",
+                        "tags=" + updated.tags().size() + ",description_len=" + updated.description().length());
+            }
+            return ResponseEntity.ok(updated);
+        });
+    }
+
     /** Bounded, redacted audit projection for the console; MCP never exposes this feed. */
     @GetMapping("/audit")
     public CompletableFuture<ResponseEntity<?>> audit(
@@ -833,5 +851,10 @@ public final class AdminController {
     public record ConfigureGeminiOAuthRequest(
             @JsonProperty("redirect_uris") java.util.List<String> redirectUris,
             @JsonProperty("rotate_secret") Boolean rotateSecret) {
+    }
+
+    public record UpdateMachineMetadataRequest(
+            @JsonProperty("tags") java.util.List<String> tags,
+            @JsonProperty("description") String description) {
     }
 }

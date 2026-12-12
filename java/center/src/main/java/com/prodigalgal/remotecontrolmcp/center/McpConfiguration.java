@@ -98,7 +98,7 @@ import org.springframework.aot.hint.annotation.RegisterReflectionForBinding;
         CreateTaskRequest.class, AdminCreateTaskRequest.class, CreateUpgradeCampaignRequest.class,
         AuditEventView.class,
         AdminController.IssueEnrollmentRequest.class, AdminController.IssueMcpTokenRequest.class,
-        AdminController.SessionCloseRequest.class,
+        AdminController.SessionCloseRequest.class, AdminController.UpdateMachineMetadataRequest.class,
         McpPrincipalService.IssueRequest.class, McpPrincipalService.IssuedToken.class,
         McpTokenView.class,
         ExecutionSessionService.SessionView.class,
@@ -125,9 +125,24 @@ public class McpConfiguration {
     // context window.  Larger files remain object-store backed handles.
     private static final int MAX_INLINE_IMAGE_BYTES = 5 * 1024 * 1024;
     private static final int MAX_INLINE_CONTENT_BYTES = 5 * 1024 * 1024;
+    private static final int DEFAULT_ONLINE_WAIT_MS = 5000;
     private static final int DEFAULT_INLINE_ARTIFACT_WAIT_MS = 15000;
     private static final int DEFAULT_EXPLICIT_INLINE_WAIT_MS = 20000;
     private static final int ARTIFACT_URL_WAIT_MS = 30000;
+    private static final Set<String> ALL_MODEL_TOOLS = Set.of(
+            "machines", "files_read", "files_write", "command",
+            "desktop_observe", "desktop_act", "browser",
+            "artifact", "file_card", "task_read", "task_cancel");
+    private static final Set<String> DESKTOP_OBSERVE_OPS = Set.of(
+            "screenshot", "screenshot_region", "screens", "windows", "clipboard_read");
+    private static final Set<String> DESKTOP_ACT_OPS = Set.of(
+            "launch", "click", "double_click", "right_click", "move", "drag",
+            "shortcut", "type", "clipboard_write", "focus");
+    private static final Set<String> FILE_WRITE_OPS = Set.of(
+            "write", "mkdir", "copy", "move", "delete", "archive", "extract");
+    private static final Set<String> BROWSER_ACTIONS = Set.of(
+            "navigate", "observe", "click", "fill", "select", "press",
+            "wait", "extract", "download", "screenshot");
 
     @Bean
     public HttpServletStreamableServerTransportProvider mcpTransport(McpAuthenticationService authentication) {
@@ -191,7 +206,20 @@ public class McpConfiguration {
                                     @Value("${rcm.version:dev}") String version) {
         var server = McpServer.async(transport)
                 .serverInfo("remote-control-mcp-center", version)
-                .instructions("Use machines(list,query) to find stable machine IDs and machines(detail) for known user paths. Execution tools create durable tasks: wait_ms=0 returns immediately; positive waits briefly without canceling at deadline. Use limit to bound output. New calls execute new work; use one explicit idempotency_key only to retry the same invocation. Once task_id is known, continue with task_read. For status-only observation use include_output=false with change_seq; for new logs pass next_cursor; for failure logs use tail_bytes. Use files for native directory browsing, search, text editing and ZIP operations; mutations require explicit overwrite/recursive options. artifact(get) transfers one regular file; task_read recovers the existing transfer. To present a ready file, call file_card(artifact_id), which reuses the artifact and exposes the optional ChatGPT uploadFile action. Do not transfer it again for presentation. Artifact inline text is paged; file handles retain the full file. task_read returns image metadata; include_artifact=true fetches the image. Browser include_snapshot=true observes after the action; detail=true adds bounded diagnostics. wait_ms overrides delivery_mode's default wait. cwd is a working-directory hint, not a sandbox. Center enforces identity, machine authorization, task ownership and resource limits.")
+                .instructions("""
+                        Tool routing for remote machines:
+                        1. Discover targets first: call machines(operation="list", query=...) matching name, tags, description, hostname, OS, or ID. Use the returned tags, description, online status, allowed_tools, and env_hint (shell, default_cwd, desktop_path) to choose the right machine and tool; call machines(operation="detail") only for full runtime limits.
+                        2. Pick the narrowest tool for the user's request:
+                           - Browse/search/stat/read text files -> files_read (read-only)
+                           - Write/edit/mkdir/copy/move/delete/ZIP files -> files_write (mutating; explicit overwrite/recursive required)
+                           - Run shell commands, scripts, builds, git, services, diagnostics -> command
+                           - Screenshots, monitors, windows, read clipboard -> desktop_observe (read-only)
+                           - Launch apps, click, drag, type, shortcuts, focus window, write clipboard -> desktop_act (mutating)
+                           - Navigate, inspect DOM, click/fill/extract web pages -> browser
+                           - Transfer binary/large files or inspect an existing artifact -> artifact (use file_card only to render an already-ready artifact_id in UI-capable hosts)
+                           - Inspect/poll or cancel an existing task -> task_read / task_cancel
+                        3. Execution semantics: Online execution tools default to wait_ms=5000 and return immediate results for fast tasks without canceling longer tasks; offline machines default to wait_ms=0 (queued). Once task_id is returned, continue with task_read—do not re-run the action to check progress. Pass idempotency_key only when retrying the exact same invocation.
+                        4. Reading task output: include_output=false with change_seq checks status only; cursor reads forward; tail_bytes reads the end of logs; include_artifact=true fetches image bytes. cwd is a working-directory hint, not a sandbox.""")
                 .strictToolNameValidation(true)
                 .validateToolInputs(true)
                 .requestTimeout(Duration.ofSeconds(30))
@@ -284,39 +312,85 @@ public class McpConfiguration {
         // failures or every read; return standard MCP content to the host.
         artifactMeta.put("openai/fileParams", List.of("file"));
         return List.of(
-                tool("machines", "Discover registered machines or fetch one bounded machine detail. Returns stable IDs and compact capability summaries.",
+                tool("machines",
+                        "Discover authorized remote machines or inspect one machine's full runtime details. Call operation='list' (optionally with query matching name, tags, description, hostname, OS, or ID) first to identify the right machine_id and inspect tags, description, online status, allowed_tools, and env_hint (shell, default_cwd, desktop_path). Call operation='detail' with machine_id only when full runtime limits or environment details are needed.",
                         machinesModelSchema(),
-                        (exchange, request) -> { requireScope(exchange, "mcp:read"); return machinesModel(agents, access, origin(exchange, conversations, request), request); }, scheduler, oauth),
-                tool("command", "Run a shell command as the Agent service account. USERPROFILE/HOME may differ from the desktop user's directory; machines(detail).environment reports known paths. wait_ms=0 returns a task immediately; positive wait_ms returns bounded output if ready. Use task_read to continue.",
+                        (exchange, request) -> {
+                            requireScope(exchange, "mcp:read");
+                            return machinesModel(agents, access, origin(exchange, conversations, request), principalScopes(exchange), request);
+                        }, scheduler, oauth),
+                tool("files_read",
+                        "Read-only native filesystem inspection: list roots, browse directories (list), glob search files (search), check file metadata (stat), or read paged text files (read). Prefer this over command for browsing or reading files. Do NOT use for modifying files (use files_write), transferring binary/large files to the user (use artifact), or running shell scripts (use command). For pagination pass offset=result.next_offset (list/search) or offset=result.next_cursor (read).",
+                        filesReadModelSchema(),
+                        (exchange, request) -> {
+                            requireScope(exchange, "mcp:read");
+                            return filesReadModel(agents, tasks, access, origin(exchange, conversations, request), principalScopes(exchange), request);
+                        }, scheduler, oauth),
+                tool("files_write",
+                        "Mutating native filesystem operations: write text files (write), create directories (mkdir), copy, move, delete, create ZIP archives (archive), or extract ZIPs (extract). Prefer this over command for structured file edits and ZIP operations. Do NOT use for read-only browsing/reading (use files_read) or transferring binary files to/from the user (use artifact). Replacements and directory traversal require explicit overwrite=true or recursive=true.",
+                        filesWriteModelSchema(),
+                        (exchange, request) -> {
+                            requireScope(exchange, "mcp:execute");
+                            return filesWriteModel(agents, tasks, access, origin(exchange, conversations, request), principalScopes(exchange), request);
+                        }, scheduler, oauth),
+                tool("command",
+                        "Execute a shell command on a remote machine (PowerShell on Windows, sh on Linux/macOS; inspect machines env_hint.shell and default_cwd first). Ideal for scripts, git, builds, package managers, processes, and system diagnostics. Do NOT use for simple directory browsing/text reading (use files_read), structured text edits/ZIP (use files_write), binary downloads/uploads (use artifact), web pages (use browser), or GUI interaction (use desktop_observe / desktop_act). Online machines default to wait_ms=5000; continue with task_read if still running.",
                         commandModelSchema(),
-                        (exchange, request) -> { requireScope(exchange, "mcp:execute"); return commandModel(agents, tasks, access, origin(exchange, conversations, request), request); }, scheduler, oauth),
-                tool("desktop", "Control a desktop-capable user session. wait_ms=0 returns a task immediately; a positive wait_ms returns a bounded result if ready. Use task_read to continue.",
-                        desktopModelSchema(),
-                        (exchange, request) -> { requireScope(exchange, "mcp:execute"); return desktopModel(agents, tasks, access, origin(exchange, conversations, request), request); }, scheduler, oauth),
-                tool("browser", "Run one structured browser action. wait_ms=0 returns a task immediately; a positive wait_ms returns a bounded result if ready. Use task_read to continue.",
+                        (exchange, request) -> {
+                            requireScope(exchange, "mcp:execute");
+                            return commandModel(agents, tasks, access, origin(exchange, conversations, request), principalScopes(exchange), request);
+                        }, scheduler, oauth),
+                tool("desktop_observe",
+                        "Read-only desktop inspection on a GUI-capable machine: capture full screenshot, capture a screen region (screenshot_region), list monitors (screens), list open windows (windows), or read clipboard text (clipboard_read). Does NOT alter GUI state. Do NOT use for clicking, typing, launching apps, or focusing windows (use desktop_act), or for web page DOM automation (use browser).",
+                        desktopObserveModelSchema(),
+                        (exchange, request) -> {
+                            requireScope(exchange, "mcp:read");
+                            return desktopObserveModel(agents, tasks, access, origin(exchange, conversations, request), principalScopes(exchange), request);
+                        }, scheduler, oauth),
+                tool("desktop_act",
+                        "Perform mutating GUI actions on a desktop-capable machine: launch applications, click/double_click/right_click/move/drag the mouse, press keyboard shortcuts (shortcut), type text, focus a window by title, or write clipboard text (clipboard_write). Call desktop_observe first to inspect coordinates and window titles. Do NOT use for screenshots or reading clipboard (use desktop_observe), or for web pages (use browser).",
+                        desktopActModelSchema(),
+                        (exchange, request) -> {
+                            requireScope(exchange, "mcp:execute");
+                            return desktopActModel(agents, tasks, access, origin(exchange, conversations, request), principalScopes(exchange), request);
+                        }, scheduler, oauth),
+                tool("browser",
+                        "Run one structured browser action on a browser-capable machine: navigate to a URL, observe the DOM snapshot, click/fill/select/press elements (via ref from observe or CSS/text selector), wait (duration_ms), extract text, download, or take a page screenshot. Prefer this over desktop_* for web pages. Do NOT use for native OS apps (use desktop_observe / desktop_act) or shell commands (use command). Pass include_snapshot=true to observe the page after an action.",
                         browserModelSchema(),
-                        (exchange, request) -> { requireScope(exchange, "mcp:execute"); return browserModel(agents, tasks, access, origin(exchange, conversations, request), request); }, scheduler, oauth),
-                tool("files", "Native filesystem management: roots, list, search, stat, paged text read/write, mkdir, copy, move, delete, ZIP archive/extract. Use machines(detail).environment.desktop_path for the user's desktop. Paths use Agent account permissions; tree operations do not follow symlinks. Recursion and overwrite must be explicit. wait_ms=0 is asynchronous; positive wait_ms waits briefly; observe the existing task with task_read. For another directory page submit request.offset=result.next_offset; for another text page submit request.offset=result.next_cursor. task_read cursor pages task logs, not file contents.",
-                        filesModelSchema(),
-                        (exchange, request) -> { var raw = modelArguments(request).get("request"); var operation = raw instanceof Map<?, ?> value ? asString(value.get("operation")) : "";
-                            requireScope(exchange, FileRequest.READ_ONLY.contains(operation) ? "mcp:read" : "mcp:execute");
-                            return filesModel(agents, tasks, access, origin(exchange, conversations, request), request); }, scheduler, oauth),
-                tool("artifact", "put uploads a ChatGPT file to a machine; get retrieves one regular file with filename and MIME inferred by default; read inspects an existing artifact_id or transfer_id and renews its links. Use files to list/search or archive a directory. Once task_id is returned, continue with task_read; do not get the same file again to check progress. wait_ms bounds put/get waiting; cursor and limit select inline text only.",
+                        (exchange, request) -> {
+                            requireScope(exchange, "mcp:execute");
+                            return browserModel(agents, tasks, access, origin(exchange, conversations, request), principalScopes(exchange), request);
+                        }, scheduler, oauth),
+                tool("artifact",
+                        "Transfer binary or large files between a remote machine and the user, or inspect an existing artifact. operation='get' retrieves one regular file from a machine; operation='put' uploads a host-provided file object to a machine; operation='read' inspects an existing artifact_id or transfer_id and renews download links. Do NOT use for directory browsing or text editing (use files_read / files_write). Once task_id is returned, continue with task_read—do not call get again to check progress.",
                         artifactModelSchema(), artifactMeta,
-                        (exchange, request) -> { requireScope(exchange,
-                                "read".equalsIgnoreCase(asString(modelArguments(request).get("operation"))) ? "mcp:read" : "mcp:execute");
-                            return artifactModel(agents, tasks, access, transfers, origin(exchange, conversations, request), request); }, scheduler, oauth),
-                tool("file_card", "Present an already-ready artifact as a compact file card. Reuses existing file bytes; never starts another machine transfer. In ChatGPT the user can add the file through the host uploadFile capability when available. A host-native attachment is not guaranteed on other clients.",
+                        (exchange, request) -> {
+                            requireScope(exchange,
+                                    "read".equalsIgnoreCase(asString(modelArguments(request).get("operation"))) ? "mcp:read" : "mcp:execute");
+                            return artifactModel(agents, tasks, access, transfers, origin(exchange, conversations, request), principalScopes(exchange), request);
+                        }, scheduler, oauth),
+                tool("file_card",
+                        "Present an already-ready artifact_id as an interactive file card in hosts that support MCP Apps UI. Reuses existing artifact bytes and never starts another machine transfer. Standard download links are already returned by artifact(get/read), so call file_card only when rendering a ready file card to the user.",
                         modelSchema(Map.of("artifact_id", modelString("existing artifact identifier", 1, 180)), List.of("artifact_id")),
                         Map.of("ui", Map.of("resourceUri", ARTIFACT_VIEWER_URI, "visibility", List.of("model", "app"))),
-                        (exchange, request) -> { requireScope(exchange, "mcp:read");
-                            return fileCardModel(agents, tasks, access, transfers, origin(exchange, conversations, request), request); }, scheduler, oauth),
-                tool("task_read", "Observe one durable task. include_output=false reads status only; cursor reads new logs; tail_bytes reads the end. include_artifact=true fetches an image; detail=true includes execution details.",
+                        (exchange, request) -> {
+                            requireScope(exchange, "mcp:read");
+                            return fileCardModel(agents, tasks, access, transfers, origin(exchange, conversations, request), principalScopes(exchange), request);
+                        }, scheduler, oauth),
+                tool("task_read",
+                        "Observe status, progress, logs, or image artifacts of an existing durable task_id. Use include_output=false with change_seq for lightweight status polling; use cursor to read forward; use tail_bytes to read the latest logs; use include_artifact=true to fetch image bytes; use detail=true for timing and command metadata.",
                         taskReadModelSchema(),
-                        (exchange, request) -> { requireScope(exchange, "mcp:read"); return taskReadModel(tasks, access, transfers, origin(exchange, conversations, request), request); }, scheduler, oauth),
-                tool("task_cancel", "Cancel one queued or running task owned by the current principal on an authorized machine. Reconnecting does not lose the task.",
+                        (exchange, request) -> {
+                            requireScope(exchange, "mcp:read");
+                            return taskReadModel(tasks, access, transfers, origin(exchange, conversations, request), request);
+                        }, scheduler, oauth),
+                tool("task_cancel",
+                        "Request cancellation of one queued or running task_id owned by the current credential. Safe to retry; retains existing task logs.",
                         taskCancelModelSchema(),
-                        (exchange, request) -> { requireScope(exchange, "mcp:execute"); return taskCancelModel(tasks, access, transfers, origin(exchange, conversations, request), request); }, scheduler, oauth));
+                        (exchange, request) -> {
+                            requireScope(exchange, "mcp:execute");
+                            return taskCancelModel(tasks, access, transfers, origin(exchange, conversations, request), request);
+                        }, scheduler, oauth));
     }
 
     private static McpServerFeatures.AsyncToolSpecification tool(String name, String description, Map<String, Object> schema,
@@ -332,12 +406,10 @@ public class McpConfiguration {
                                                                    reactor.core.scheduler.Scheduler scheduler,
                                                                    CenterOAuthConfig oauth) {
         var annotations = McpSchema.ToolAnnotations.builder()
-                .readOnlyHint(name.equals("machines") || name.equals("task_read") || name.equals("file_card"))
-                .idempotentHint(name.equals("machines") || name.equals("task_read") || name.equals("task_cancel") || name.equals("file_card"))
-                .destructiveHint(name.equals("command") || name.equals("desktop") || name.equals("browser")
-                        || name.equals("task_cancel") || name.equals("artifact") || name.equals("files"))
-                .openWorldHint(name.equals("command") || name.equals("browser")
-                        || name.equals("artifact"))
+                .readOnlyHint(Set.of("machines", "files_read", "desktop_observe", "file_card", "task_read").contains(name))
+                .idempotentHint(Set.of("machines", "files_read", "desktop_observe", "file_card", "task_read", "task_cancel").contains(name))
+                .destructiveHint(Set.of("files_write", "command", "desktop_act", "browser", "artifact", "task_cancel").contains(name))
+                .openWorldHint(Set.of("command", "browser", "artifact").contains(name))
                 .build();
         var toolMeta = new LinkedHashMap<String, Object>();
         if (meta != null) toolMeta.putAll(meta);
@@ -356,7 +428,7 @@ public class McpConfiguration {
                 .inputSchema(schema)
                 .annotations(annotations)
                 .meta(toolMeta);
-        if (Set.of("machines", "command", "desktop", "browser", "artifact", "files", "file_card", "task_read", "task_cancel").contains(name)) {
+        if (ALL_MODEL_TOOLS.contains(name)) {
             toolBuilder.outputSchema(modelOutputSchema(name));
         }
         var tool = toolBuilder.build();
@@ -416,51 +488,9 @@ public class McpConfiguration {
         return Map.of("type", "boolean", "description", description);
     }
 
-    static Map<String, Object> modelBrowserRequestSchema() {
-        var properties = Map.<String, Object>ofEntries(
-                Map.entry("action", modelEnum("browser action", List.of("navigate", "observe", "click", "fill", "select", "press", "wait", "extract", "download", "screenshot"))),
-                Map.entry("url", modelString("HTTP(S) navigation URL, at most 4096 UTF-8 bytes", 1, 4096)),
-                Map.entry("ref", modelString("rcm-ref-v1 snapshot reference", 1, 2048)),
-                Map.entry("selector", modelString("bounded CSS/text selector", 1, 2048)),
-                Map.entry("text", modelString("fill text, at most 65536 UTF-8 bytes; empty clears the field", 0, 65536)),
-                Map.entry("value", modelString("select value, at most 2048 UTF-8 bytes", 1, 2048)),
-                Map.entry("keys", Map.of("type", "array", "description", "semantic key names", "items", modelString("key", 1, 64), "minItems", 1, "maxItems", 16)),
-                Map.entry("wait_ms", modelInteger("wait action duration; distinct from the tool's response wait", 0, 15000)),
-                Map.entry("timeout_ms", modelInteger("action timeout; task timeout remains the total execution limit", 1, 300000)),
-                Map.entry("include_snapshot", modelBoolean("observe the page after this action")),
-                Map.entry("detail", modelBoolean("include bounded network and console diagnostics")));
-        var result = modelSchema(properties, List.of("action"));
-        var branches = new java.util.ArrayList<Map<String, Object>>();
-        for (var action : List.of("navigate", "observe", "click", "fill", "select", "press", "wait", "extract", "download", "screenshot")) {
-            var fields = switch (action) {
-                case "navigate" -> List.of("url");
-                case "click", "extract", "download" -> List.of("ref", "selector");
-                case "fill" -> List.of("ref", "selector", "text");
-                case "select" -> List.of("ref", "selector", "value");
-                case "press" -> List.of("ref", "selector", "keys");
-                case "wait" -> List.of("wait_ms");
-                default -> List.<String>of();
-            };
-            var required = switch (action) {
-                case "navigate" -> List.of("url");
-                case "fill" -> List.of("text");
-                case "select" -> List.of("value");
-                case "press" -> List.of("keys");
-                case "wait" -> List.of("wait_ms");
-                default -> List.<String>of();
-            };
-            var branch = operationBranch(properties, "action", action, required, fields,
-                    List.of("timeout_ms", "include_snapshot", "detail"));
-            if (fields.contains("ref")) branch.put("oneOf", exclusiveFields("ref", "selector"));
-            branches.add(whenOperation("action", action, branch));
-        }
-        result.put("allOf", branches);
-        return result;
-    }
-
     private static Map<String, Object> modelFileObjectSchema() {
         return modelSchema(Map.ofEntries(
-                Map.entry("download_url", modelString("HTTPS URL the host exposes for one-time download", 8, 8192)),
+                Map.entry("download_url", modelString("HTTPS URL exposed by the host for one-time download", 8, 8192)),
                 Map.entry("file_id", modelString("host file identifier", 1, 512)),
                 Map.entry("file_name", modelString("original file name", 1, 512)),
                 Map.entry("mime_type", modelString("MIME type", 1, 256)),
@@ -471,185 +501,156 @@ public class McpConfiguration {
 
     static Map<String, Object> machinesModelSchema() {
         var properties = Map.<String, Object>ofEntries(
-                Map.entry("operation", modelEnum("inventory operation", List.of("list", "detail"))),
-                Map.entry("machine_id", modelString("stable machine identifier", 1, 180)),
-                Map.entry("query", modelString("case-insensitive name, hostname or stable ID substring; returns all authorized matches", 1, 256)),
-                Map.entry("offset", modelInteger("zero-based page offset", 0, 1000000)),
-                Map.entry("limit", modelInteger("page size", 1, MAX_MACHINE_PAGE)));
-        var result = modelSchema(properties, List.of("operation"));
-        result.put("allOf", List.of(
-                whenOperation("operation", "list", operationBranch(properties, "operation", "list", List.of(), List.of("query", "offset", "limit"), List.of())),
-                whenOperation("operation", "detail", operationBranch(properties, "operation", "detail", List.of("machine_id"), List.of("machine_id"), List.of()))));
-        return result;
+                Map.entry("operation", modelEnum("list discovers authorized machines; detail inspects one machine_id", List.of("list", "detail"))),
+                Map.entry("machine_id", modelString("required for operation='detail': stable machine identifier", 1, 180)),
+                Map.entry("query", modelString("for operation='list': case-insensitive substring matching name, tags, description, hostname, OS, or ID", 1, 256)),
+                Map.entry("offset", modelInteger("for operation='list': zero-based page offset", 0, 1000000)),
+                Map.entry("limit", modelInteger("for operation='list': page size (default 25, max 25)", 1, MAX_MACHINE_PAGE)));
+        return modelSchema(properties, List.of("operation"));
     }
 
     static Map<String, Object> commandModelSchema() {
         return modelSchema(Map.ofEntries(
                 Map.entry("machine_id", modelString("target machine identifier", 1, 180)),
-                Map.entry("command", modelString("shell command", 1, 65536)),
-                Map.entry("cwd", modelString("working directory on target machine", 1, 4096)),
+                Map.entry("command", modelString("shell command (PowerShell on Windows, sh on Linux/macOS)", 1, 65536)),
+                Map.entry("cwd", modelString("working directory hint on target machine", 1, 4096)),
                 Map.entry("env", Map.of("type", "object", "description", "optional non-secret environment map", "additionalProperties", modelString("environment value", 0, 8192))),
                 Map.entry("timeout_seconds", modelInteger("0 means Agent default", 0, 86400)),
-                Map.entry("wait_ms", modelInteger("0 returns a task immediately; a positive value waits briefly for bounded output without canceling the task", 0, 15000)),
+                Map.entry("wait_ms", modelInteger("bounded synchronous wait in ms (default: 5000 when machine is online, 0 when offline); never cancels the task", 0, 15000)),
                 Map.entry("limit", modelInteger("initial UTF-8 text byte budget; default 16384", 1, MAX_OUTPUT_PAGE)),
-                Map.entry("source_encoding", modelString("source charset for this output read; default auto detects BOM/UTF-8 then GB18030; output text is always UTF-8. Pass again to task_read to override ambiguous bytes", 1, 64)),
-                Map.entry("idempotency_key", Map.of("type", "string", "description", "optional stable retry key", "minLength", 8, "maxLength", 128, "pattern", "^[A-Za-z0-9._:-]+$"))),
+                Map.entry("source_encoding", modelString("source charset for this output read; default auto detects BOM/UTF-8 then GB18030; output text is always UTF-8", 1, 64)),
+                Map.entry("idempotency_key", Map.of("type", "string", "description", "optional stable retry key only when retrying this exact invocation", "minLength", 8, "maxLength", 128, "pattern", "^[A-Za-z0-9._:-]+$"))),
                 List.of("machine_id", "command"));
     }
 
-    static Map<String, Object> filesModelSchema() {
-        var fields = Map.<String, Object>ofEntries(
-                Map.entry("operation", modelEnum("native file operation", FileRequest.FIELDS.keySet().stream().sorted().toList())),
-                Map.entry("path", modelString("host path; use a known desktop_path, not a guessed service home", 1, 16384)),
-                Map.entry("destination_path", modelString("complete destination path; extract requires a new directory", 1, 16384)),
-                Map.entry("pattern", modelString("glob matched against file name or relative path; default *", 1, 512)),
-                Map.entry("content", modelString("text to write, at most 65536 UTF-8 bytes", 0, 65536)),
-                Map.entry("encoding", modelEnum("read default auto; write default UTF-8", List.of("auto", "UTF-8", "GB18030", "UTF-16LE", "UTF-16BE"))),
-                Map.entry("bom", modelBoolean("write byte-order mark; preserve read result bom when editing; UTF-16 default true, UTF-8 default false")),
-                Map.entry("offset", modelInteger("list/search entry offset or read byte cursor", 0, Long.MAX_VALUE)),
-                Map.entry("limit", modelInteger("list/search 1-100 entries; read 256-65536 bytes", 1, 65536)),
-                Map.entry("recursive", modelBoolean("explicitly traverse directories for copy/delete/mkdir; default false")),
-                Map.entry("overwrite", modelBoolean("explicitly replace a regular file; default false")),
-                Map.entry("expected_sha256", modelString("optional write conflict guard from the earlier read", 64, 64)),
-                Map.entry("max_depth", modelInteger("search depth; default 8", 1, 32)),
-                Map.entry("max_entries", modelInteger("scan/operation entry cap; default 10000", 1, 100000)),
-                Map.entry("max_bytes", modelInteger("copy/archive/extract byte cap; default 256 MiB", 1, 4L * 1024 * 1024 * 1024)));
-        var branches = new java.util.ArrayList<Map<String, Object>>();
-        for (var operation : FileRequest.FIELDS.keySet().stream().sorted().toList()) {
-            var properties = new LinkedHashMap<String, Object>();
-            FileRequest.FIELDS.get(operation).stream().sorted().forEach(key -> properties.put(key, fields.get(key)));
-            properties.put("operation", Map.of("const", operation));
-            if (properties.containsKey("offset") && !"read".equals(operation)) properties.put("offset", modelInteger("entry offset", 0, 100000));
-            if (properties.containsKey("limit")) properties.put("limit", modelInteger("read".equals(operation) ? "byte page size" : "entry page size", "read".equals(operation) ? 256 : 1, "read".equals(operation) ? 65536 : 100));
-            var required = new java.util.ArrayList<String>(); required.add("operation");
-            if (!"roots".equals(operation)) required.add("path");
-            if (Set.of("copy", "move", "archive", "extract").contains(operation)) required.add("destination_path");
-            if ("write".equals(operation)) required.add("content");
-            branches.add(modelSchema(properties, required));
-        }
-        return modelSchema(Map.of(
-                "machine_id", modelString("target machine identifier", 1, 180),
-                "request", Map.of("oneOf", branches),
-                "cwd", modelString("working directory for relative paths", 1, 4096),
-                "wait_ms", modelInteger("0 returns immediately; positive waits for the file result", 0, 15000),
-                "idempotency_key", modelString("stable key only when retrying this exact invocation", 8, 128)), List.of("machine_id", "request"));
+    static Map<String, Object> filesReadModelSchema() {
+        return modelSchema(Map.ofEntries(
+                Map.entry("machine_id", modelString("target machine identifier", 1, 180)),
+                Map.entry("operation", modelEnum("read-only file operation: roots, list, search, stat, or read",
+                        List.of("roots", "list", "search", "stat", "read"))),
+                Map.entry("path", modelString("host path (required for list, search, stat, read; omit for roots); prefer known paths from machines env_hint", 1, 16384)),
+                Map.entry("pattern", modelString("for search: glob matched against file name or relative path (default '*')", 1, 512)),
+                Map.entry("encoding", modelEnum("for read: text decoding charset (default 'auto')",
+                        List.of("auto", "UTF-8", "GB18030", "UTF-16LE", "UTF-16BE"))),
+                Map.entry("offset", modelInteger("for list/search: entry offset (0..100000); for read: byte cursor", 0, Long.MAX_VALUE)),
+                Map.entry("limit", modelInteger("for list/search: 1-100 entries (default 50); for read: 256-65536 bytes (default 16384)", 1, 65536)),
+                Map.entry("max_depth", modelInteger("for search: directory traversal depth (default 8)", 1, 32)),
+                Map.entry("max_entries", modelInteger("for list/search: scan entry cap (default 10000)", 1, 100000)),
+                Map.entry("cwd", modelString("optional working directory hint for relative paths", 1, 4096)),
+                Map.entry("wait_ms", modelInteger("bounded synchronous wait in ms (default: 5000 when machine is online, 0 when offline)", 0, 15000)),
+                Map.entry("idempotency_key", Map.of("type", "string", "description", "optional stable retry key only when retrying this exact invocation", "minLength", 8, "maxLength", 128, "pattern", "^[A-Za-z0-9._:-]+$"))),
+                List.of("machine_id", "operation"));
     }
 
-    @SuppressWarnings("unchecked")
-    private static FileRequest fileRequest(Map<String, Object> arguments) {
-        if (!(arguments.get("request") instanceof Map<?, ?> value)) throw new IllegalArgumentException("request is required");
-        return FileRequest.from((Map<String, Object>) value);
+    static Map<String, Object> filesWriteModelSchema() {
+        return modelSchema(Map.ofEntries(
+                Map.entry("machine_id", modelString("target machine identifier", 1, 180)),
+                Map.entry("operation", modelEnum("mutating file operation: write, mkdir, copy, move, delete, archive, or extract",
+                        List.of("write", "mkdir", "copy", "move", "delete", "archive", "extract"))),
+                Map.entry("path", modelString("target or source host path", 1, 16384)),
+                Map.entry("destination_path", modelString("required for copy, move, archive, extract: complete destination path (extract requires a new directory)", 1, 16384)),
+                Map.entry("content", modelString("required for write: UTF-8 text content, at most 65536 UTF-8 bytes", 0, 65536)),
+                Map.entry("encoding", modelEnum("for write: target file encoding (default 'UTF-8')",
+                        List.of("UTF-8", "GB18030", "UTF-16LE", "UTF-16BE"))),
+                Map.entry("bom", modelBoolean("for write: include byte-order mark (preserve read result bom when editing)")),
+                Map.entry("recursive", modelBoolean("explicitly traverse/create nested directories for mkdir, copy, or delete (default false)")),
+                Map.entry("overwrite", modelBoolean("explicitly replace an existing target file for write, copy, move, or archive (default false)")),
+                Map.entry("expected_sha256", modelString("for write: optional conflict guard SHA-256 from an earlier files_read", 64, 64)),
+                Map.entry("max_entries", modelInteger("for copy/delete/archive/extract: operation entry cap (default 10000)", 1, 100000)),
+                Map.entry("max_bytes", modelInteger("for copy/archive/extract: byte cap (default 256 MiB)", 1, 4L * 1024 * 1024 * 1024)),
+                Map.entry("cwd", modelString("optional working directory hint for relative paths", 1, 4096)),
+                Map.entry("wait_ms", modelInteger("bounded synchronous wait in ms (default: 5000 when machine is online, 0 when offline)", 0, 15000)),
+                Map.entry("idempotency_key", Map.of("type", "string", "description", "optional stable retry key only when retrying this exact invocation", "minLength", 8, "maxLength", 128, "pattern", "^[A-Za-z0-9._:-]+$"))),
+                List.of("machine_id", "operation", "path"));
     }
 
-    static Map<String, Object> desktopModelSchema() {
+    static Map<String, Object> desktopObserveModelSchema() {
         var properties = new LinkedHashMap<String, Object>();
-        properties.put("operation", modelEnum("semantic desktop operation", List.of("screenshot", "screenshot_region", "screens", "windows", "launch", "click", "double_click", "right_click", "move", "drag", "shortcut", "type", "clipboard_read", "clipboard_write", "focus")));
         properties.put("machine_id", modelString("desktop-capable machine identifier", 1, 180));
-        properties.put("cwd", modelString("working directory on target machine", 1, 4096));
-        properties.put("executable", modelString("literal application for launch", 1, 4096));
-        properties.put("args", Map.of("type", "array", "description", "literal launch arguments", "items", modelString("argument", 0, 4096), "maxItems", 128));
-        properties.put("text", modelString("text for type or clipboard", 0, 65536));
-        properties.put("keys", Map.of("type", "array", "description", "semantic shortcut keys", "items", modelString("key", 1, 64), "minItems", 1, "maxItems", 16));
-        properties.put("x", modelInteger("screen x or region left", -100000, 100000));
-        properties.put("y", modelInteger("screen y or region top", -100000, 100000));
-        properties.put("x2", modelInteger("screen x endpoint or region right", -100000, 100000));
-        properties.put("y2", modelInteger("screen y endpoint or region bottom", -100000, 100000));
-        properties.put("duration_ms", modelInteger("drag duration", 0, 10000));
-        properties.put("screen", modelInteger("monitor index", 0, 32));
-        properties.put("window_title", modelString("partial window title", 1, 512));
-        properties.put("key", modelString("single key name; shortcut uses keys[]", 1, 64));
-        properties.put("timeout_seconds", modelInteger("task timeout", 0, 86400));
-        properties.put("wait_ms", modelInteger("bounded synchronous wait", 0, 15000));
+        properties.put("operation", modelEnum("read-only desktop observation operation",
+                List.of("screenshot", "screenshot_region", "screens", "windows", "clipboard_read")));
+        properties.put("screen", modelInteger("for screenshot: optional monitor index", 0, 32));
+        properties.put("x", modelInteger("required for screenshot_region: region left coordinate", -100000, 100000));
+        properties.put("y", modelInteger("required for screenshot_region: region top coordinate", -100000, 100000));
+        properties.put("x2", modelInteger("required for screenshot_region: region right coordinate", -100000, 100000));
+        properties.put("y2", modelInteger("required for screenshot_region: region bottom coordinate", -100000, 100000));
+        properties.put("timeout_seconds", modelInteger("task timeout in seconds", 0, 86400));
+        properties.put("wait_ms", modelInteger("bounded synchronous wait in ms (default: 5000 when machine is online, 0 when offline)", 0, 15000));
         properties.put("limit", modelInteger("initial output byte budget; default 16384", 1, MAX_OUTPUT_PAGE));
         properties.put("idempotency_key", Map.of("type", "string", "description", "optional stable retry key", "minLength", 8, "maxLength", 128, "pattern", "^[A-Za-z0-9._:-]+$"));
-        var result = modelSchema(properties, List.of("operation", "machine_id"));
-        var branches = new java.util.ArrayList<Map<String, Object>>();
-        for (var operation : List.of("screenshot", "screenshot_region", "screens", "windows", "launch", "click",
-                "double_click", "right_click", "move", "drag", "shortcut", "type", "clipboard_read", "clipboard_write", "focus")) {
-            var fields = switch (operation) {
-                case "screenshot" -> List.of("screen");
-                case "launch" -> List.of("executable", "args");
-                case "click", "double_click", "right_click", "move" -> List.of("x", "y");
-                case "drag" -> List.of("x", "y", "x2", "y2", "duration_ms");
-                case "screenshot_region" -> List.of("x", "y", "x2", "y2");
-                case "shortcut" -> List.of("keys", "key");
-                case "type", "clipboard_write" -> List.of("text");
-                case "focus" -> List.of("window_title");
-                default -> List.<String>of();
-            };
-            var required = switch (operation) {
-                case "launch" -> List.of("executable");
-                case "click", "double_click", "right_click", "move" -> List.of("x", "y");
-                case "drag", "screenshot_region" -> List.of("x", "y", "x2", "y2");
-                case "type", "clipboard_write" -> List.of("text");
-                case "focus" -> List.of("window_title");
-                default -> List.<String>of();
-            };
-            var branch = operationBranch(properties, "operation", operation, required, fields,
-                    List.of("machine_id", "cwd", "timeout_seconds", "wait_ms", "limit", "idempotency_key"));
-            if ("shortcut".equals(operation)) branch.put("oneOf", exclusiveFields("keys", "key"));
-            if ("type".equals(operation)) branch.put("properties", Map.of(
-                    "operation", Map.of("const", operation), "text", modelString("text to type", 1, 16384)));
-            branches.add(whenOperation("operation", operation, branch));
-        }
-        result.put("allOf", branches);
-        return result;
+        return modelSchema(properties, List.of("machine_id", "operation"));
+    }
+
+    static Map<String, Object> desktopActModelSchema() {
+        var properties = new LinkedHashMap<String, Object>();
+        properties.put("machine_id", modelString("desktop-capable machine identifier", 1, 180));
+        properties.put("operation", modelEnum("mutating desktop GUI action",
+                List.of("launch", "click", "double_click", "right_click", "move", "drag", "shortcut", "type", "clipboard_write", "focus")));
+        properties.put("executable", modelString("required for launch: literal application executable", 1, 4096));
+        properties.put("args", Map.of("type", "array", "description", "for launch: literal argument list", "items", modelString("argument", 0, 4096), "maxItems", 128));
+        properties.put("cwd", modelString("for launch: optional working directory on target machine", 1, 4096));
+        properties.put("text", modelString("required for type (1..16384 chars) or clipboard_write (0..65536 chars)", 0, 65536));
+        properties.put("keys", Map.of("type", "array", "description", "for shortcut: key chord array e.g. ['Control','S'] (mutually exclusive with key)", "items", modelString("key", 1, 64), "minItems", 1, "maxItems", 16));
+        properties.put("key", modelString("for shortcut: single key name e.g. 'Enter' (mutually exclusive with keys)", 1, 64));
+        properties.put("x", modelInteger("required for click, double_click, right_click, move, drag: start x coordinate", -100000, 100000));
+        properties.put("y", modelInteger("required for click, double_click, right_click, move, drag: start y coordinate", -100000, 100000));
+        properties.put("x2", modelInteger("required for drag: destination x coordinate", -100000, 100000));
+        properties.put("y2", modelInteger("required for drag: destination y coordinate", -100000, 100000));
+        properties.put("duration_ms", modelInteger("for drag: drag duration in ms", 0, 10000));
+        properties.put("window_title", modelString("required for focus: partial window title", 1, 512));
+        properties.put("timeout_seconds", modelInteger("task timeout in seconds", 0, 86400));
+        properties.put("wait_ms", modelInteger("bounded synchronous wait in ms (default: 5000 when machine is online, 0 when offline)", 0, 15000));
+        properties.put("limit", modelInteger("initial output byte budget; default 16384", 1, MAX_OUTPUT_PAGE));
+        properties.put("idempotency_key", Map.of("type", "string", "description", "optional stable retry key", "minLength", 8, "maxLength", 128, "pattern", "^[A-Za-z0-9._:-]+$"));
+        return modelSchema(properties, List.of("machine_id", "operation"));
     }
 
     static Map<String, Object> browserModelSchema() {
-        return modelSchema(Map.ofEntries(
-                Map.entry("machine_id", modelString("browser-capable machine identifier", 1, 180)),
-                Map.entry("request", modelBrowserRequestSchema()),
-                Map.entry("cwd", modelString("working directory on target machine", 1, 4096)),
-                Map.entry("timeout_seconds", modelInteger("task timeout", 1, 86400)),
-                Map.entry("wait_ms", modelInteger("bounded synchronous wait", 0, 15000)),
-                Map.entry("limit", modelInteger("initial output byte budget; default 16384", 1, MAX_OUTPUT_PAGE)),
-                Map.entry("idempotency_key", Map.of("type", "string", "description", "optional stable retry key", "minLength", 8, "maxLength", 128, "pattern", "^[A-Za-z0-9._:-]+$"))),
-                List.of("machine_id", "request"));
+        var properties = new LinkedHashMap<String, Object>();
+        properties.put("machine_id", modelString("browser-capable machine identifier", 1, 180));
+        properties.put("action", modelEnum("browser action",
+                List.of("navigate", "observe", "click", "fill", "select", "press", "wait", "extract", "download", "screenshot")));
+        properties.put("url", modelString("required for navigate: HTTP(S) URL, at most 4096 UTF-8 bytes", 1, 4096));
+        properties.put("ref", modelString("for click/fill/select/press/extract/download: rcm-ref-v1 snapshot reference (mutually exclusive with selector)", 1, 2048));
+        properties.put("selector", modelString("for click/fill/select/press/extract/download: bounded CSS/text selector (mutually exclusive with ref)", 1, 2048));
+        properties.put("text", modelString("required for fill: input text, at most 65536 UTF-8 bytes; empty clears the field", 0, 65536));
+        properties.put("value", modelString("required for select: option value, at most 2048 UTF-8 bytes", 1, 2048));
+        properties.put("keys", Map.of("type", "array", "description", "required for press: semantic key names", "items", modelString("key", 1, 64), "minItems", 1, "maxItems", 16));
+        properties.put("duration_ms", modelInteger("required for wait: milliseconds to wait inside the browser (distinct from wait_ms)", 0, 15000));
+        properties.put("action_timeout_ms", modelInteger("optional per-action browser timeout in ms", 1, 300000));
+        properties.put("include_snapshot", modelBoolean("observe and return updated DOM snapshot after this action"));
+        properties.put("detail", modelBoolean("include bounded network and console diagnostics"));
+        properties.put("cwd", modelString("working directory hint on target machine", 1, 4096));
+        properties.put("timeout_seconds", modelInteger("overall task timeout in seconds", 1, 86400));
+        properties.put("wait_ms", modelInteger("bounded synchronous wait for MCP response in ms (default: 5000 when machine is online, 0 when offline)", 0, 15000));
+        properties.put("limit", modelInteger("initial output byte budget; default 16384", 1, MAX_OUTPUT_PAGE));
+        properties.put("idempotency_key", Map.of("type", "string", "description", "optional stable retry key", "minLength", 8, "maxLength", 128, "pattern", "^[A-Za-z0-9._:-]+$"));
+        return modelSchema(properties, List.of("machine_id", "action"));
     }
 
     static Map<String, Object> artifactModelSchema() {
         var file = modelFileObjectSchema();
-        file.put("description", "put only: ChatGPT file object injected into the top-level file parameter");
-        var result = modelSchema(Map.ofEntries(
-                Map.entry("operation", modelEnum("put uploads, get retrieves, read inspects an existing artifact", List.of("put", "get", "read"))),
-                Map.entry("delivery_mode", modelEnum("get/read only: auto returns compact content, inline requests native MCP content, async returns a file handle", List.of("auto", "inline", "async"))),
-                Map.entry("wait_ms", modelInteger("put/get only: bounded wait; 0 returns the task immediately and never cancels it", 0, 25000)),
-                Map.entry("machine_id", modelString("put/get only: target or source machine identifier", 1, 180)),
+        file.put("description", "required for put: host-provided file object with download_url and file_id");
+        return modelSchema(Map.ofEntries(
+                Map.entry("operation", modelEnum("put uploads a host file to a machine; get retrieves a file from a machine; read inspects an existing artifact", List.of("put", "get", "read"))),
+                Map.entry("delivery_mode", modelEnum("for get/read: auto returns compact content/link, inline returns native MCP content or paged text, async returns a handle immediately", List.of("auto", "inline", "async"))),
+                Map.entry("wait_ms", modelInteger("for put/get: bounded wait in ms; 0 returns immediately without canceling the transfer", 0, 25000)),
+                Map.entry("machine_id", modelString("required for put/get: target or source machine identifier", 1, 180)),
                 Map.entry("file", file),
-                Map.entry("artifact_id", modelString("read only: existing artifact identifier", 1, 180)),
-                Map.entry("transfer_id", modelString("read only: existing transfer identifier", 1, 180)),
-                Map.entry("cursor", modelInteger("read inline text only: output byte offset", 0, Long.MAX_VALUE)),
-                Map.entry("limit", modelInteger("inline text byte budget; default 16384", 1, MAX_OUTPUT_PAGE)),
-                Map.entry("destination_path", modelString("put only: target path on the machine", 1, 4096)),
-                Map.entry("source_path", modelString("get only: source path on the machine", 1, 4096)),
-                Map.entry("file_name", modelString("display file name", 1, 512)),
-                Map.entry("mime_type", modelString("MIME type", 1, 256)),
-                Map.entry("expected_bytes", modelInteger("expected byte size", 0L, 4L * 1024 * 1024 * 1024)),
-                Map.entry("expected_sha256", Map.of("type", "string", "description", "expected SHA-256", "pattern", "^[A-Fa-f0-9]{64}$")),
-                Map.entry("overwrite", modelBoolean("replace an existing target")),
-                Map.entry("cwd", modelString("working directory on target machine", 1, 4096)),
-                Map.entry("idempotency_key", Map.of("type", "string", "description", "optional stable retry key", "minLength", 8, "maxLength", 128, "pattern", "^[A-Za-z0-9._:-]+$"))),
+                Map.entry("artifact_id", modelString("for read: existing artifact identifier (mutually exclusive with transfer_id)", 1, 180)),
+                Map.entry("transfer_id", modelString("for read: existing transfer identifier (mutually exclusive with artifact_id)", 1, 180)),
+                Map.entry("cursor", modelInteger("for read with delivery_mode='inline': UTF-8 text byte offset", 0, Long.MAX_VALUE)),
+                Map.entry("limit", modelInteger("for delivery_mode='inline': inline text byte budget (default 16384)", 1, MAX_OUTPUT_PAGE)),
+                Map.entry("destination_path", modelString("required for put: target path on the machine", 1, 4096)),
+                Map.entry("source_path", modelString("required for get: source path on the machine", 1, 4096)),
+                Map.entry("file_name", modelString("optional display file name", 1, 512)),
+                Map.entry("mime_type", modelString("optional MIME type", 1, 256)),
+                Map.entry("expected_bytes", modelInteger("for put: expected byte size", 0L, 4L * 1024 * 1024 * 1024)),
+                Map.entry("expected_sha256", Map.of("type", "string", "description", "for put: expected SHA-256", "pattern", "^[A-Fa-f0-9]{64}$")),
+                Map.entry("overwrite", modelBoolean("for put: explicitly replace an existing target file")),
+                Map.entry("cwd", modelString("for put/get: working directory hint on target machine", 1, 4096)),
+                Map.entry("idempotency_key", Map.of("type", "string", "description", "for put/get: optional stable retry key", "minLength", 8, "maxLength", 128, "pattern", "^[A-Za-z0-9._:-]+$"))),
                 List.of("operation"));
-        result.put("oneOf", List.of(
-                artifactOperationBranch("put", List.of("operation", "machine_id", "file", "destination_path"),
-                        List.of("source_path", "artifact_id", "transfer_id", "delivery_mode", "cursor", "limit")),
-                artifactOperationBranch("get", List.of("operation", "machine_id", "source_path"),
-                        List.of("file", "destination_path", "artifact_id", "transfer_id",
-                                 "expected_bytes", "expected_sha256", "overwrite", "cursor")),
-                artifactOperationBranch("read", List.of("operation", "artifact_id"),
-                        List.of("transfer_id", "machine_id", "file", "destination_path", "source_path",
-                                "file_name", "mime_type", "expected_bytes", "expected_sha256", "overwrite",
-                                "cwd", "idempotency_key", "wait_ms")),
-                artifactOperationBranch("read", List.of("operation", "transfer_id"),
-                        List.of("artifact_id", "machine_id", "file", "destination_path", "source_path",
-                                "file_name", "mime_type", "expected_bytes", "expected_sha256", "overwrite",
-                                 "cwd", "idempotency_key", "wait_ms"))));
-        result.put("allOf", List.of(Map.of(
-                "if", Map.of("anyOf", List.of(Map.of("required", List.of("cursor")), Map.of("required", List.of("limit")))),
-                "then", Map.of("required", List.of("delivery_mode"),
-                        "properties", Map.of("delivery_mode", Map.of("const", "inline"))))));
-        return result;
     }
 
     private static List<Map<String, Object>> exclusiveFields(String first, String second) {
@@ -657,58 +658,19 @@ public class McpConfiguration {
                 Map.of("required", List.of(second), "not", Map.of("required", List.of(first))));
     }
 
-    private static Map<String, Object> whenOperation(String field, String value, Map<String, Object> branch) {
-        // Validate only the selected operation. A union makes the SDK expand
-        // errors from every other operation, obscuring the actionable cause.
-        return Map.of("if", Map.of("properties", Map.of(field, Map.of("const", value)),
-                        "required", List.of(field)), "then", branch);
-    }
-
-    private static Map<String, Object> operationBranch(Map<String, Object> properties, String discriminator,
-                                                       String operation, List<String> required,
-                                                       List<String> fields, List<String> common) {
-        var branch = new LinkedHashMap<String, Object>();
-        branch.put("properties", Map.of(discriminator, Map.of("const", operation)));
-        var mandatory = new java.util.ArrayList<>(required);
-        mandatory.add(discriminator);
-        branch.put("required", mandatory);
-        var forbidden = properties.keySet().stream().filter(key -> !discriminator.equals(key)
-                && !fields.contains(key) && !common.contains(key)).sorted().toList();
-        if (!forbidden.isEmpty()) branch.put("not", Map.of("anyOf",
-                forbidden.stream().map(key -> Map.of("required", List.of(key))).toList()));
-        return branch;
-    }
-
-    private static Map<String, Object> artifactOperationBranch(String operation, List<String> required,
-                                                                List<String> forbidden) {
-        var branch = new LinkedHashMap<String, Object>();
-        branch.put("properties", Map.of("operation", Map.of("const", operation)));
-        branch.put("required", required);
-        branch.put("not", Map.of("anyOf", forbidden.stream()
-                .map(field -> Map.of("required", List.of(field))).toList()));
-        return branch;
-    }
-
     static Map<String, Object> taskReadModelSchema() {
-        var result = modelSchema(Map.ofEntries(
+        return modelSchema(Map.ofEntries(
                 Map.entry("task_id", modelString("task identifier", 1, 180)),
-                Map.entry("cursor", modelInteger("output byte offset; may jump directly near the end", 0, Integer.MAX_VALUE)),
-                Map.entry("tail_bytes", modelInteger("latest stored output bytes; use instead of cursor and limit; capped output may omit the process's true end", 1, MAX_OUTPUT_PAGE)),
-                Map.entry("wait_ms", modelInteger("bounded wait", 0, 20000)),
+                Map.entry("cursor", modelInteger("output byte offset to read forward (cannot be combined with tail_bytes)", 0, Integer.MAX_VALUE)),
+                Map.entry("tail_bytes", modelInteger("latest stored output bytes (cannot be combined with cursor; if limit is also passed, the smaller budget applies)", 1, MAX_OUTPUT_PAGE)),
+                Map.entry("wait_ms", modelInteger("bounded wait in ms for new output or status change", 0, 20000)),
                 Map.entry("change_seq", modelInteger("return when task change sequence advances", 0, Long.MAX_VALUE)),
                 Map.entry("detail", modelBoolean("include execution timing, command context, progress counts and retention details")),
-                Map.entry("include_output", modelBoolean("read output; defaults to false for change_seq-only status observation")),
-                Map.entry("include_artifact", modelBoolean("fetch image content; defaults to metadata only")),
-                Map.entry("source_encoding", modelString("source charset for command logs, e.g. GB18030, UTF-16LE, windows-1252 or auto; output text is always UTF-8; reread retained bytes without rerunning the command", 1, 64)),
-                Map.entry("limit", modelInteger("UTF-8 text page budget; cursors and tail_bytes refer to source bytes", 1, MAX_OUTPUT_PAGE))), List.of("task_id"));
-        result.put("not", Map.of("anyOf", List.of(
-                Map.of("required", List.of("tail_bytes", "cursor")),
-                Map.of("required", List.of("tail_bytes", "limit")),
-                Map.of("properties", Map.of("include_output", Map.of("const", false)),
-                        "required", List.of("include_output"),
-                        "anyOf", List.of(Map.of("required", List.of("cursor")), Map.of("required", List.of("tail_bytes")),
-                                Map.of("required", List.of("limit")), Map.of("required", List.of("source_encoding")))))));
-        return result;
+                Map.entry("include_output", modelBoolean("read output; defaults to false when polling status with change_seq only")),
+                Map.entry("include_artifact", modelBoolean("fetch image bytes inline; defaults to metadata only")),
+                Map.entry("source_encoding", modelString("source charset for command logs (e.g. GB18030, UTF-16LE, windows-1252, or auto); output text is always UTF-8", 1, 64)),
+                Map.entry("limit", modelInteger("UTF-8 text page budget; cursors and tail_bytes refer to source bytes", 1, MAX_OUTPUT_PAGE))),
+                List.of("task_id"));
     }
 
     private static Map<String, Object> taskCancelModelSchema() {
@@ -771,8 +733,12 @@ public class McpConfiguration {
                 properties.put("delivery_mode", Map.of("const", "inline"));
             }
         }
+        properties.put("next_hint", Map.of("type", "string"));
         properties.put("kind", Map.of("const", "error"));
-        properties.put("error", Map.of("type", "object", "required", List.of("code", "message", "retryable")));
+        properties.put("error", Map.of("type", "object", "required", List.of("code", "message", "retryable"),
+                "properties", Map.of("code", Map.of("type", "string"), "message", Map.of("type", "string"),
+                        "retryable", Map.of("type", "boolean"), "hint", Map.of("type", "string")),
+                "additionalProperties", true));
         var result = modelSchema(properties, List.of());
         var variants = new java.util.ArrayList<Map<String, Object>>();
         variants.add(Map.of("required", List.of("error")));
@@ -788,27 +754,48 @@ public class McpConfiguration {
     }
 
     static McpSchema.CallToolResult machinesModel(AgentRegistry agents, McpAccessService access,
-                                                          TaskOrigin origin, McpSchema.CallToolRequest request) {
+                                                  TaskOrigin origin, McpSchema.CallToolRequest request) {
+        return machinesModel(agents, access, origin, Set.of(), request);
+    }
+
+    static McpSchema.CallToolResult machinesModel(AgentRegistry agents, McpAccessService access,
+                                                  TaskOrigin origin, Set<String> scopes,
+                                                  McpSchema.CallToolRequest request) {
         try {
             var arguments = modelArguments(request);
             var operation = requiredModelString(arguments, "operation");
             if ("detail".equals(operation)) {
+                rejectDisallowedFields(arguments, "machines detail", Set.of("operation", "machine_id"),
+                        "machines(operation='detail') only accepts machine_id; use operation='list' for query/offset/limit.");
                 var normalized = Map.<String, Object>of("machine_id", requiredModelString(arguments, "machine_id"));
-                return machineInfoCore(agents, access, origin, modelRequest("machines", normalized));
+                return machineInfoCore(agents, access, origin, scopes, modelRequest("machines", normalized));
             }
+            if (!"list".equals(operation)) {
+                throw new McpHintException("INVALID_ARGUMENT", "operation must be list or detail",
+                        "Use machines(operation='list') to discover machines or machines(operation='detail', machine_id=...) for full runtime details.", false);
+            }
+            rejectDisallowedFields(arguments, "machines list", Set.of("operation", "query", "offset", "limit"),
+                    "Use operation='detail' with machine_id to inspect a specific machine, or use query with operation='list'.");
             var normalized = new LinkedHashMap<String, Object>();
             copyIfPresent(arguments, normalized, "offset");
             copyIfPresent(arguments, normalized, "limit");
             copyIfPresent(arguments, normalized, "query");
-            return machinesListCore(agents, access, origin, modelRequest("machines", normalized));
+            return machinesListCore(agents, access, origin, scopes, modelRequest("machines", normalized));
         } catch (Exception exception) {
             return error(exception);
         }
     }
 
     static McpSchema.CallToolResult commandModel(AgentRegistry agents, TaskService tasks,
-                                                         McpAccessService access,
-                                                         TaskOrigin origin, McpSchema.CallToolRequest request) {
+                                                 McpAccessService access,
+                                                 TaskOrigin origin, McpSchema.CallToolRequest request) {
+        return commandModel(agents, tasks, access, origin, Set.of(), request);
+    }
+
+    static McpSchema.CallToolResult commandModel(AgentRegistry agents, TaskService tasks,
+                                                 McpAccessService access,
+                                                 TaskOrigin origin, Set<String> scopes,
+                                                 McpSchema.CallToolRequest request) {
         try {
             var arguments = modelArguments(request);
             var normalized = new LinkedHashMap<String, Object>();
@@ -821,20 +808,74 @@ public class McpConfiguration {
             copyIfPresent(arguments, normalized, "limit");
             normalized.put("idempotency_key", modelRetryKey(arguments));
             copyIfPresent(arguments, normalized, "cwd");
-            return commandCore(agents, tasks, access, origin, modelRequest("command", normalized));
+            return commandCore(agents, tasks, access, origin, scopes, modelRequest("command", normalized));
         } catch (Exception exception) {
             return error(exception);
         }
     }
 
-    static McpSchema.CallToolResult filesModel(AgentRegistry agents, TaskService tasks, McpAccessService access,
-                                               TaskOrigin origin, McpSchema.CallToolRequest request) {
+    static McpSchema.CallToolResult filesReadModel(AgentRegistry agents, TaskService tasks, McpAccessService access,
+                                                   TaskOrigin origin, McpSchema.CallToolRequest request) {
+        return filesReadModel(agents, tasks, access, origin, Set.of(), request);
+    }
+
+    static McpSchema.CallToolResult filesReadModel(AgentRegistry agents, TaskService tasks, McpAccessService access,
+                                                   TaskOrigin origin, Set<String> scopes,
+                                                   McpSchema.CallToolRequest request) {
+        return filesOperationModel(agents, tasks, access, origin, scopes, request, true);
+    }
+
+    static McpSchema.CallToolResult filesWriteModel(AgentRegistry agents, TaskService tasks, McpAccessService access,
+                                                    TaskOrigin origin, McpSchema.CallToolRequest request) {
+        return filesWriteModel(agents, tasks, access, origin, Set.of(), request);
+    }
+
+    static McpSchema.CallToolResult filesWriteModel(AgentRegistry agents, TaskService tasks, McpAccessService access,
+                                                    TaskOrigin origin, Set<String> scopes,
+                                                    McpSchema.CallToolRequest request) {
+        return filesOperationModel(agents, tasks, access, origin, scopes, request, false);
+    }
+
+    private static McpSchema.CallToolResult filesOperationModel(AgentRegistry agents, TaskService tasks,
+                                                                McpAccessService access, TaskOrigin origin,
+                                                                Set<String> scopes, McpSchema.CallToolRequest request,
+                                                                boolean readOnly) {
         try {
             var arguments = modelArguments(request);
             var machineId = requiredModelString(arguments, "machine_id");
-            access.authorizeTool(origin, machineId, "files");
-            var action = fileRequest(arguments);
-            var wait = optionalModelInt(arguments, "wait_ms", 0, 15000, 0);
+            var operation = requiredModelString(arguments, "operation").toLowerCase(java.util.Locale.ROOT);
+            if (readOnly && FILE_WRITE_OPS.contains(operation)) {
+                throw new McpHintException("INVALID_ARGUMENT",
+                        "operation '" + operation + "' modifies the filesystem and is not allowed on files_read",
+                        "Call files_write(machine_id='" + machineId + "', operation='" + operation + "', ...) instead.", false);
+            }
+            if (!readOnly && FileRequest.READ_ONLY.contains(operation)) {
+                throw new McpHintException("INVALID_ARGUMENT",
+                        "operation '" + operation + "' is read-only and belongs on files_read",
+                        "Call files_read(machine_id='" + machineId + "', operation='" + operation + "', ...) instead.", false);
+            }
+            if (!FileRequest.FIELDS.containsKey(operation)) {
+                var validOps = readOnly ? "roots, list, search, stat, read" : "write, mkdir, copy, move, delete, archive, extract";
+                throw new McpHintException("INVALID_ARGUMENT", "unsupported file operation: " + operation,
+                        "Use one of: " + validOps + ".", false);
+            }
+            authorizeMachineTool(agents, access, origin, scopes, machineId, "files");
+            var wait = smartWaitMs(agents, machineId, optionalModelIntOrNull(arguments, "wait_ms", 0, 15000),
+                    DEFAULT_ONLINE_WAIT_MS, 15000);
+            var fileFields = new LinkedHashMap<String, Object>();
+            arguments.forEach((key, value) -> {
+                if (value != null && !Set.of("machine_id", "cwd", "wait_ms", "idempotency_key").contains(key)) {
+                    fileFields.put(key, "operation".equals(key) ? operation : value);
+                }
+            });
+            FileRequest action;
+            try {
+                action = FileRequest.from(fileFields);
+            } catch (IllegalArgumentException invalid) {
+                var allowed = FileRequest.FIELDS.get(operation).stream().sorted().toList();
+                throw new McpHintException("INVALID_ARGUMENT", invalid.getMessage(),
+                        "Allowed fields for operation='" + operation + "': " + String.join(", ", allowed) + ".", false);
+            }
             var task = FileOperationService.create(agents, tasks, origin, machineId, action,
                     asString(arguments.get("cwd")), modelRetryKey(arguments));
             if (wait > 0) task = tasks.waitForTerminal(origin, task.id(), Duration.ofMillis(wait));
@@ -844,96 +885,271 @@ public class McpConfiguration {
     }
 
     static McpSchema.CallToolResult fileCardModel(AgentRegistry agents, TaskService tasks, McpAccessService access,
-                                                 ArtifactTransferService transfers, TaskOrigin origin, McpSchema.CallToolRequest request) {
+                                                  ArtifactTransferService transfers, TaskOrigin origin,
+                                                  McpSchema.CallToolRequest request) {
+        return fileCardModel(agents, tasks, access, transfers, origin, Set.of(), request);
+    }
+
+    static McpSchema.CallToolResult fileCardModel(AgentRegistry agents, TaskService tasks, McpAccessService access,
+                                                  ArtifactTransferService transfers, TaskOrigin origin,
+                                                  Set<String> scopes, McpSchema.CallToolRequest request) {
         try {
-            return artifactModel(agents, tasks, access, transfers, origin,
+            return artifactModel(agents, tasks, access, transfers, origin, scopes,
                     modelRequest("artifact", Map.of("operation", "read", "artifact_id", requiredModelString(modelArguments(request), "artifact_id"))));
         } catch (Exception failure) { return error(failure); }
     }
 
-    private static McpSchema.CallToolResult desktopModel(AgentRegistry agents, TaskService tasks,
-                                                         McpAccessService access,
-                                                         TaskOrigin origin, McpSchema.CallToolRequest request) {
+    static McpSchema.CallToolResult desktopObserveModel(AgentRegistry agents, TaskService tasks,
+                                                        McpAccessService access, TaskOrigin origin,
+                                                        McpSchema.CallToolRequest request) {
+        return desktopObserveModel(agents, tasks, access, origin, Set.of(), request);
+    }
+
+    static McpSchema.CallToolResult desktopObserveModel(AgentRegistry agents, TaskService tasks,
+                                                        McpAccessService access, TaskOrigin origin,
+                                                        Set<String> scopes, McpSchema.CallToolRequest request) {
+        return desktopOperationModel(agents, tasks, access, origin, scopes, request, true);
+    }
+
+    static McpSchema.CallToolResult desktopActModel(AgentRegistry agents, TaskService tasks,
+                                                    McpAccessService access, TaskOrigin origin,
+                                                    McpSchema.CallToolRequest request) {
+        return desktopActModel(agents, tasks, access, origin, Set.of(), request);
+    }
+
+    static McpSchema.CallToolResult desktopActModel(AgentRegistry agents, TaskService tasks,
+                                                    McpAccessService access, TaskOrigin origin,
+                                                    Set<String> scopes, McpSchema.CallToolRequest request) {
+        return desktopOperationModel(agents, tasks, access, origin, scopes, request, false);
+    }
+
+    private static McpSchema.CallToolResult desktopOperationModel(AgentRegistry agents, TaskService tasks,
+                                                                  McpAccessService access, TaskOrigin origin,
+                                                                  Set<String> scopes, McpSchema.CallToolRequest request,
+                                                                  boolean observeOnly) {
         try {
             var arguments = modelArguments(request);
+            var machineId = requiredModelString(arguments, "machine_id");
+            var rawOp = requiredModelString(arguments, "operation").toLowerCase(java.util.Locale.ROOT);
+            if (observeOnly && DESKTOP_ACT_OPS.contains(rawOp)) {
+                throw new McpHintException("INVALID_ARGUMENT",
+                        "operation '" + rawOp + "' modifies desktop state and is not allowed on desktop_observe",
+                        "Call desktop_act(machine_id='" + machineId + "', operation='" + rawOp + "', ...) instead.", false);
+            }
+            if (!observeOnly && DESKTOP_OBSERVE_OPS.contains(rawOp)) {
+                throw new McpHintException("INVALID_ARGUMENT",
+                        "operation '" + rawOp + "' is read-only and belongs on desktop_observe",
+                        "Call desktop_observe(machine_id='" + machineId + "', operation='" + rawOp + "', ...) instead.", false);
+            }
+            var validSet = observeOnly ? DESKTOP_OBSERVE_OPS : DESKTOP_ACT_OPS;
+            if (!validSet.contains(rawOp)) {
+                throw new McpHintException("INVALID_ARGUMENT", "unsupported desktop operation: " + rawOp,
+                        "Allowed operations: " + String.join(", ", validSet.stream().sorted().toList()) + ".", false);
+            }
+            var allowedExtra = switch (rawOp) {
+                case "screenshot" -> Set.of("screen");
+                case "screenshot_region" -> Set.of("x", "y", "x2", "y2");
+                case "launch" -> Set.of("executable", "args", "cwd");
+                case "click", "double_click", "right_click", "move" -> Set.of("x", "y");
+                case "drag" -> Set.of("x", "y", "x2", "y2", "duration_ms");
+                case "shortcut" -> Set.of("keys", "key");
+                case "type", "clipboard_write" -> Set.of("text");
+                case "focus" -> Set.of("window_title");
+                default -> Set.<String>of();
+            };
+            var allowedFields = new java.util.LinkedHashSet<String>(
+                    List.of("machine_id", "operation", "timeout_seconds", "wait_ms", "limit", "idempotency_key"));
+            if (!observeOnly) allowedFields.add("cwd");
+            allowedFields.addAll(allowedExtra);
+            rejectDisallowedFields(arguments, "desktop operation '" + rawOp + "'", allowedFields,
+                    "Allowed parameters for " + rawOp + ": " + String.join(", ", allowedExtra.stream().sorted().toList()) + ".");
             var normalized = new LinkedHashMap<String, Object>();
-            normalized.put("operation", "shortcut".equals(
-                    asString(arguments.get("operation")).toLowerCase(java.util.Locale.ROOT))
-                    ? "key" : requiredModelString(arguments, "operation"));
-            normalized.put("machine_id", requiredModelString(arguments, "machine_id"));
+            normalized.put("operation", "shortcut".equals(rawOp) ? "key" : rawOp);
+            normalized.put("machine_id", machineId);
+            switch (rawOp) {
+                case "launch" -> requiredModelString(arguments, "executable");
+                case "click", "double_click", "right_click", "move" -> {
+                    requiredModelInt(arguments, "x", -100000, 100000,
+                            rawOp + " requires integer coordinates x and y; call desktop_observe(operation='screenshot') first to locate targets.");
+                    requiredModelInt(arguments, "y", -100000, 100000,
+                            rawOp + " requires integer coordinates x and y; call desktop_observe(operation='screenshot') first to locate targets.");
+                }
+                case "drag" -> {
+                    requiredModelInt(arguments, "x", -100000, 100000, "drag requires x, y, x2, and y2 coordinates.");
+                    requiredModelInt(arguments, "y", -100000, 100000, "drag requires x, y, x2, and y2 coordinates.");
+                    requiredModelInt(arguments, "x2", -100000, 100000, "drag requires x, y, x2, and y2 coordinates.");
+                    requiredModelInt(arguments, "y2", -100000, 100000, "drag requires x, y, x2, and y2 coordinates.");
+                }
+                case "screenshot_region" -> {
+                    var x = requiredModelInt(arguments, "x", -100000, 100000, "screenshot_region requires x, y, x2, and y2.");
+                    var y = requiredModelInt(arguments, "y", -100000, 100000, "screenshot_region requires x, y, x2, and y2.");
+                    var x2 = requiredModelInt(arguments, "x2", -100000, 100000, "screenshot_region requires x, y, x2, and y2.");
+                    var y2 = requiredModelInt(arguments, "y2", -100000, 100000, "screenshot_region requires x, y, x2, and y2.");
+                    if (x2 <= x || y2 <= y || (long) x2 - x > 16000 || (long) y2 - y > 16000) {
+                        throw new McpHintException("INVALID_ARGUMENT",
+                                "screenshot_region requires an ordered region within 16000x16000",
+                                "Ensure x2 > x, y2 > y, and width/height <= 16000.", false);
+                    }
+                }
+                case "shortcut" -> {
+                    var hasKeys = arguments.get("keys") != null;
+                    var hasKey = arguments.get("key") != null;
+                    if (hasKeys == hasKey) {
+                        throw new McpHintException("INVALID_ARGUMENT", "shortcut requires exactly one of keys or key",
+                                "Pass either keys=['Control','S'] for a chord or key='Enter' for a single key.", false);
+                    }
+                }
+                case "type" -> {
+                    var value = arguments.get("text");
+                    if (!(value instanceof String text) || text.isEmpty() || text.length() > 16384) {
+                        throw new McpHintException("INVALID_ARGUMENT", "type requires text of 1 to 16384 characters",
+                                "Pass non-empty text (<= 16384 chars), or use clipboard_write for larger/empty clipboard content.", false);
+                    }
+                }
+                case "clipboard_write" -> {
+                    var value = arguments.get("text");
+                    if (!(value instanceof String text) || text.length() > 65536) {
+                        throw new McpHintException("INVALID_ARGUMENT", "clipboard_write requires text up to 65536 characters",
+                                "Pass text (empty string clears the clipboard).", false);
+                    }
+                }
+                case "focus" -> requiredModelString(arguments, "window_title");
+                default -> {}
+            }
             for (var key : List.of("executable", "args", "text", "x", "y", "x2", "y2",
                     "duration_ms", "screen", "window_title", "timeout_seconds", "wait_ms", "limit")) {
                 copyIfPresent(arguments, normalized, key);
             }
-            if (arguments.containsKey("keys")) {
+            if (arguments.get("keys") != null) {
                 var keys = stringList(arguments.get("keys"), "keys", 16, 64);
                 normalized.put("key", String.join("+", keys));
             } else {
                 copyIfPresent(arguments, normalized, "key");
             }
-            if ("type".equals(normalized.get("operation"))) {
-                var value = asString(arguments.get("text"));
-                if (value == null || value.isEmpty() || value.length() > 16384)
-                    throw new IllegalArgumentException("type requires text up to 16384 characters");
-            }
-            if ("screenshot_region".equals(normalized.get("operation"))) {
-                var x = optionalModelInt(arguments, "x", -100000, 100000, 0);
-                var y = optionalModelInt(arguments, "y", -100000, 100000, 0);
-                var x2 = optionalModelInt(arguments, "x2", -100000, 100000, 0);
-                var y2 = optionalModelInt(arguments, "y2", -100000, 100000, 0);
-                if (x2 <= x || y2 <= y || (long) x2 - x > 16000 || (long) y2 - y > 16000)
-                    throw new IllegalArgumentException("screenshot_region requires an ordered region within 16000x16000");
-            }
             normalized.put("idempotency_key", modelRetryKey(arguments));
             copyIfPresent(arguments, normalized, "cwd");
-            return desktopCore(agents, tasks, access, origin, modelRequest("desktop", normalized));
+            return desktopCore(agents, tasks, access, origin, scopes, modelRequest("desktop", normalized));
         } catch (Exception exception) {
             return error(exception);
         }
     }
 
-    private static McpSchema.CallToolResult browserModel(AgentRegistry agents, TaskService tasks,
-                                                         McpAccessService access,
-                                                         TaskOrigin origin, McpSchema.CallToolRequest request) {
+    static McpSchema.CallToolResult browserModel(AgentRegistry agents, TaskService tasks,
+                                                 McpAccessService access, TaskOrigin origin,
+                                                 McpSchema.CallToolRequest request) {
+        return browserModel(agents, tasks, access, origin, Set.of(), request);
+    }
+
+    static McpSchema.CallToolResult browserModel(AgentRegistry agents, TaskService tasks,
+                                                 McpAccessService access, TaskOrigin origin,
+                                                 Set<String> scopes, McpSchema.CallToolRequest request) {
         try {
             var arguments = modelArguments(request);
-            var normalized = new LinkedHashMap<String, Object>();
-            normalized.put("machine_id", requiredModelString(arguments, "machine_id"));
-            var browserRequest = requiredModelMap(arguments, "request");
-            var action = requiredModelString(browserRequest, "action");
-            if (!List.of("navigate", "observe", "click", "fill", "select", "press", "wait", "extract", "download", "screenshot")
-                    .contains(action)) {
-                throw new IllegalArgumentException("unsupported browser request action");
+            var machineId = requiredModelString(arguments, "machine_id");
+            var action = requiredModelString(arguments, "action").toLowerCase(java.util.Locale.ROOT);
+            if (!BROWSER_ACTIONS.contains(action)) {
+                throw new McpHintException("INVALID_ARGUMENT", "unsupported browser action: " + action,
+                        "Allowed actions: navigate, observe, click, fill, select, press, wait, extract, download, screenshot.", false);
             }
-            normalized.put("command", McpJsonDefaults.getMapper().writeValueAsString(browserRequest));
-            if (((String) normalized.get("command")).getBytes(StandardCharsets.UTF_8).length > MAX_OUTPUT_PAGE)
-                throw new IllegalArgumentException("request exceeds 65536 UTF-8 bytes");
-            for (var field : List.of("url", "selector", "text", "value")) {
+            var allowedExtra = switch (action) {
+                case "navigate" -> Set.of("url");
+                case "click", "extract", "download" -> Set.of("ref", "selector");
+                case "fill" -> Set.of("ref", "selector", "text");
+                case "select" -> Set.of("ref", "selector", "value");
+                case "press" -> Set.of("ref", "selector", "keys");
+                case "wait" -> Set.of("duration_ms");
+                default -> Set.<String>of();
+            };
+            var allowedFields = new java.util.LinkedHashSet<String>(List.of(
+                    "machine_id", "action", "action_timeout_ms", "include_snapshot", "detail",
+                    "cwd", "timeout_seconds", "wait_ms", "limit", "idempotency_key"));
+            allowedFields.addAll(allowedExtra);
+            rejectDisallowedFields(arguments, "browser action '" + action + "'", allowedFields,
+                    "Allowed action parameters for " + action + ": " + String.join(", ", allowedExtra.stream().sorted().toList()) + ".");
+            var browserRequest = new LinkedHashMap<String, Object>();
+            browserRequest.put("action", action);
+            if (allowedExtra.contains("ref")) {
+                var hasRef = arguments.get("ref") != null && !asString(arguments.get("ref")).isBlank();
+                var hasSelector = arguments.get("selector") != null && !asString(arguments.get("selector")).isBlank();
+                if (hasRef == hasSelector) {
+                    throw new McpHintException("INVALID_ARGUMENT",
+                            action + " requires exactly one of ref or selector",
+                            "Pass ref from browser(action='observe') OR a CSS/text selector—not both.", false);
+                }
+                if (hasRef) browserRequest.put("ref", requiredModelString(arguments, "ref"));
+                if (hasSelector) browserRequest.put("selector", requiredModelString(arguments, "selector"));
+            }
+            switch (action) {
+                case "navigate" -> browserRequest.put("url", requiredModelString(arguments, "url"));
+                case "fill" -> {
+                    var value = arguments.get("text");
+                    if (!(value instanceof String text)) {
+                        throw new McpHintException("INVALID_ARGUMENT", "fill requires text",
+                                "Pass text (empty string '' clears the input field).", false);
+                    }
+                    browserRequest.put("text", text);
+                }
+                case "select" -> browserRequest.put("value", requiredModelString(arguments, "value"));
+                case "press" -> browserRequest.put("keys", stringList(arguments.get("keys"), "keys", 16, 64));
+                case "wait" -> browserRequest.put("wait_ms", requiredModelInt(arguments, "duration_ms", 0, 15000,
+                        "wait requires duration_ms (0..15000)."));
+                default -> {}
+            }
+            var actionTimeoutMs = optionalModelIntOrNull(arguments, "action_timeout_ms", 1, 300000);
+            if (actionTimeoutMs != null) browserRequest.put("timeout_ms", actionTimeoutMs);
+            if (arguments.get("include_snapshot") != null) {
+                if (!(arguments.get("include_snapshot") instanceof Boolean flag)) {
+                    throw new IllegalArgumentException("include_snapshot must be a boolean");
+                }
+                browserRequest.put("include_snapshot", flag);
+            }
+            if (arguments.get("detail") != null) {
+                if (!(arguments.get("detail") instanceof Boolean flag)) {
+                    throw new IllegalArgumentException("detail must be a boolean");
+                }
+                browserRequest.put("detail", flag);
+            }
+            for (var field : List.of("url", "ref", "selector", "text", "value")) {
                 var maximum = switch (field) {
                     case "url" -> 4096;
-                    case "selector", "value" -> 2048;
+                    case "ref", "selector", "value" -> 2048;
                     default -> MAX_OUTPUT_PAGE;
                 };
                 var value = browserRequest.get(field);
                 if (value instanceof String text && (text.indexOf('\0') >= 0
-                        || text.getBytes(StandardCharsets.UTF_8).length > maximum))
-                    throw new IllegalArgumentException("request." + field + " exceeds its UTF-8 byte limit or contains NUL");
+                        || text.getBytes(StandardCharsets.UTF_8).length > maximum)) {
+                    throw new IllegalArgumentException(field + " exceeds its UTF-8 byte limit or contains NUL");
+                }
             }
+            var serialized = McpJsonDefaults.getMapper().writeValueAsString(browserRequest);
+            if (serialized.getBytes(StandardCharsets.UTF_8).length > MAX_OUTPUT_PAGE) {
+                throw new IllegalArgumentException("browser request exceeds 65536 UTF-8 bytes");
+            }
+            var normalized = new LinkedHashMap<String, Object>();
+            normalized.put("machine_id", machineId);
+            normalized.put("command", serialized);
             copyIfPresent(arguments, normalized, "timeout_seconds");
             copyIfPresent(arguments, normalized, "wait_ms");
             copyIfPresent(arguments, normalized, "limit");
             normalized.put("idempotency_key", modelRetryKey(arguments));
             copyIfPresent(browserRequest, normalized, "detail");
             copyIfPresent(arguments, normalized, "cwd");
-            return browserCore(agents, tasks, access, origin, modelRequest("browser", normalized));
+            return browserCore(agents, tasks, access, origin, scopes, modelRequest("browser", normalized));
         } catch (Exception exception) {
             return error(exception);
         }
     }
 
     static McpSchema.CallToolResult artifactModel(AgentRegistry agents, TaskService tasks,
-                                                          McpAccessService access, ArtifactTransferService transfers,
-                                                          TaskOrigin origin, McpSchema.CallToolRequest request) {
+                                                  McpAccessService access, ArtifactTransferService transfers,
+                                                  TaskOrigin origin, McpSchema.CallToolRequest request) {
+        return artifactModel(agents, tasks, access, transfers, origin, Set.of(), request);
+    }
+
+    static McpSchema.CallToolResult artifactModel(AgentRegistry agents, TaskService tasks,
+                                                  McpAccessService access, ArtifactTransferService transfers,
+                                                  TaskOrigin origin, Set<String> scopes,
+                                                  McpSchema.CallToolRequest request) {
         try {
             var arguments = modelArguments(request);
             var operation = requiredModelString(arguments, "operation");
@@ -946,7 +1162,13 @@ public class McpConfiguration {
                 var hasArtifactId = artifactId != null && !artifactId.isBlank();
                 var hasTransferId = transferId != null && !transferId.isBlank();
                 if (hasArtifactId == hasTransferId) {
-                    throw new IllegalArgumentException("read requires exactly one artifact_id or transfer_id");
+                    throw new McpHintException("INVALID_ARGUMENT", "read requires exactly one artifact_id or transfer_id",
+                            "Pass either artifact_id or transfer_id from an earlier artifact/task_read result.", false);
+                }
+                if ((arguments.get("cursor") != null || arguments.get("limit") != null)
+                        && !"inline".equalsIgnoreCase(asString(arguments.get("delivery_mode")))) {
+                    throw new McpHintException("INVALID_ARGUMENT", "cursor and limit require delivery_mode='inline'",
+                            "Pass delivery_mode='inline' when reading paged inline text with cursor or limit.", false);
                 }
                 var normalized = new LinkedHashMap<String, Object>();
                 copyIfPresent(arguments, normalized, "artifact_id");
@@ -954,31 +1176,38 @@ public class McpConfiguration {
                 copyIfPresent(arguments, normalized, "delivery_mode");
                 copyIfPresent(arguments, normalized, "cursor");
                 copyIfPresent(arguments, normalized, "limit");
-                return artifactReadCore(access, transfers, origin, modelRequest("artifact", normalized));
+                return artifactReadCore(agents, access, transfers, origin, scopes, modelRequest("artifact", normalized));
             }
             if (!"put".equals(operation) && !"get".equals(operation)) {
-                throw new IllegalArgumentException("operation must be put, get, or read");
+                throw new McpHintException("INVALID_ARGUMENT", "operation must be put, get, or read",
+                        "Use get to retrieve a file from a machine, put to upload a host file, or read to inspect an existing artifact_id.", false);
             }
             var normalized = new LinkedHashMap<String, Object>();
             normalized.put("machine_id", requiredModelString(arguments, "machine_id"));
             var retryKey = modelRetryKey(arguments);
             normalized.put("idempotency_key", retryKey.isBlank() ? java.util.UUID.randomUUID().toString() : retryKey);
             if ("put".equals(operation)) {
-                rejectModelFields(arguments, operation, "source_path", "artifact_id", "transfer_id", "delivery_mode");
+                rejectModelFields(arguments, operation, "source_path", "artifact_id", "transfer_id",
+                        "delivery_mode", "cursor", "limit");
                 normalized.put("file", requiredModelMap(arguments, "file"));
                 normalized.put("destination_path", requiredModelString(arguments, "destination_path"));
                 for (var key : List.of("file_name", "mime_type", "expected_bytes", "expected_sha256", "overwrite", "wait_ms")) {
                     copyIfPresent(arguments, normalized, key);
                 }
                 copyIfPresent(arguments, normalized, "cwd");
-                return artifactPutCore(agents, tasks, access, transfers, origin, modelRequest("artifact", normalized));
+                return artifactPutCore(agents, tasks, access, transfers, origin, scopes, modelRequest("artifact", normalized));
             }
             rejectModelFields(arguments, operation, "file", "destination_path", "artifact_id", "transfer_id",
-                    "expected_bytes", "expected_sha256", "overwrite");
+                    "expected_bytes", "expected_sha256", "overwrite", "cursor");
+            if (arguments.get("limit") != null
+                    && !"inline".equalsIgnoreCase(asString(arguments.get("delivery_mode")))) {
+                throw new McpHintException("INVALID_ARGUMENT", "limit requires delivery_mode='inline'",
+                        "Pass delivery_mode='inline' when bounding inline text from artifact(get).", false);
+            }
             normalized.put("source_path", requiredModelString(arguments, "source_path"));
             for (var key : List.of("file_name", "mime_type", "delivery_mode", "wait_ms", "limit")) copyIfPresent(arguments, normalized, key);
             copyIfPresent(arguments, normalized, "cwd");
-            return artifactGetCore(agents, tasks, access, transfers, origin, modelRequest("artifact", normalized));
+            return artifactGetCore(agents, tasks, access, transfers, origin, scopes, modelRequest("artifact", normalized));
         } catch (Exception exception) {
             return error(exception);
         }
@@ -996,36 +1225,43 @@ public class McpConfiguration {
             var arguments = modelArguments(request);
             var taskId = requiredModelString(arguments, "task_id");
             var tailBytes = optionalModelInt(arguments, "tail_bytes", 1, MAX_OUTPUT_PAGE, 0);
-            if (tailBytes > 0 && (arguments.containsKey("cursor") || arguments.containsKey("limit"))) {
-                throw new IllegalArgumentException("tail_bytes cannot be combined with cursor or limit");
+            if (tailBytes > 0 && arguments.get("cursor") != null) {
+                throw new McpHintException("INVALID_ARGUMENT", "tail_bytes cannot be combined with cursor",
+                        "Use tail_bytes to read the latest logs, or cursor (+ optional limit) to read forward.", false);
             }
             var cursor = optionalModelInt(arguments, "cursor", 0, Integer.MAX_VALUE, 0);
             var waitMs = optionalModelInt(arguments, "wait_ms", 0, 20000, 0);
             var changeSequence = optionalModelLong(arguments, "change_seq", 0L, Long.MAX_VALUE, -1L);
+            var hasLimit = arguments.get("limit") != null;
             var limit = optionalModelInt(arguments, "limit", 1, MAX_OUTPUT_PAGE, DEFAULT_OUTPUT_PAGE);
+            var effectiveTail = tailBytes > 0 && hasLimit ? Math.min(tailBytes, limit) : tailBytes;
             var detail = Boolean.TRUE.equals(arguments.get("detail"));
             var sourceEncoding = TaskOutputText.validateEncoding(asString(arguments.get("source_encoding")));
-            var outputSelected = arguments.containsKey("cursor") || arguments.containsKey("tail_bytes")
-                    || arguments.containsKey("limit") || arguments.containsKey("source_encoding");
+            var strictOutputSelector = arguments.get("cursor") != null || arguments.get("tail_bytes") != null
+                    || arguments.get("source_encoding") != null;
+            var anyOutputSelector = strictOutputSelector || hasLimit;
             var includeOutput = arguments.containsKey("include_output")
                     ? Boolean.TRUE.equals(arguments.get("include_output"))
-                    : changeSequence < 0 || outputSelected;
-            if (!includeOutput && outputSelected)
-                throw new IllegalArgumentException("include_output=false cannot be combined with output selectors");
+                    : changeSequence < 0 || anyOutputSelector;
+            if (!includeOutput && strictOutputSelector) {
+                throw new McpHintException("INVALID_ARGUMENT",
+                        "include_output=false cannot be combined with cursor, tail_bytes, or source_encoding",
+                        "Omit include_output=false (or set include_output=true) when reading or decoding task output.", false);
+            }
             var includeArtifact = Boolean.TRUE.equals(arguments.get("include_artifact"));
             var current = tasks.findFor(origin, taskId).orElseThrow(() -> new IllegalArgumentException("task not found"));
             access.authorizeTool(origin, current.machineId(), "task_read");
             // State/progress observation must not replay or be woken by old logs.
-            var waitCursor = !includeOutput ? Long.MAX_VALUE : tailBytes > 0 ? current.outputBytes() : cursor;
-            if (waitMs > 0 && includeOutput && tailBytes == 0 && "command".equals(current.command().kind().wireValue())) {
+            var waitCursor = !includeOutput ? Long.MAX_VALUE : effectiveTail > 0 ? current.outputBytes() : cursor;
+            if (waitMs > 0 && includeOutput && effectiveTail == 0 && "command".equals(current.command().kind().wireValue())) {
                 var available = tasks.readTextOutput(origin, taskId, cursor, limit, sourceEncoding);
                 if (available.pendingBytes() > 0 && available.nextCursor() == cursor && !available.more())
                     waitCursor = Long.MAX_VALUE;
             }
             var view = waitMs == 0 ? new TaskView(current)
                     : tasks.waitForChange(origin, taskId, waitCursor, changeSequence, Duration.ofMillis(waitMs));
-            var outputCursor = tailBytes > 0 ? Math.max(0L, view.outputBytes() - tailBytes) : cursor;
-            var result = taskResult(tasks, origin, view, outputCursor, tailBytes > 0 ? tailBytes : limit,
+            var outputCursor = effectiveTail > 0 ? Math.max(0L, view.outputBytes() - effectiveTail) : cursor;
+            var result = taskResult(tasks, origin, view, outputCursor, effectiveTail > 0 ? effectiveTail : limit,
                     detail, includeOutput, includeArtifact, sourceEncoding);
             if (transfers == null || !TaskKind.FILE_TRANSFER.wireValue().equals(view.kind())) return result;
             var transfer = transfers.findByTask(taskId, origin).orElse(null);
@@ -1048,9 +1284,13 @@ public class McpConfiguration {
     private static McpSchema.CallToolResult taskCancelModel(TaskService tasks, McpAccessService access,
                                                             ArtifactTransferService transfers,
                                                             TaskOrigin origin, McpSchema.CallToolRequest request) {
-        var arguments = modelArguments(request);
-        var normalized = Map.<String, Object>of("task_id", requiredModelString(arguments, "task_id"));
-        return taskCancelCore(tasks, access, transfers, origin, modelRequest("task_cancel", normalized));
+        try {
+            var arguments = modelArguments(request);
+            var normalized = Map.<String, Object>of("task_id", requiredModelString(arguments, "task_id"));
+            return taskCancelCore(tasks, access, transfers, origin, modelRequest("task_cancel", normalized));
+        } catch (Exception exception) {
+            return error(exception);
+        }
     }
 
     private static Map<String, Object> modelArguments(McpSchema.CallToolRequest request) {
@@ -1086,6 +1326,34 @@ public class McpConfiguration {
                 throw new IllegalArgumentException(field + " is not valid for artifact " + operation);
             }
         }
+    }
+
+    private static void rejectDisallowedFields(Map<String, Object> arguments, String context,
+                                               Set<String> allowed, String hint) {
+        for (var entry : arguments.entrySet()) {
+            if (entry.getValue() != null && !allowed.contains(entry.getKey())) {
+                throw new McpHintException("INVALID_ARGUMENT",
+                        entry.getKey() + " is not valid for " + context, hint, false);
+            }
+        }
+    }
+
+    private static int requiredModelInt(Map<String, Object> values, String key, int min, int max, String hint) {
+        var value = values.get(key);
+        if (value == null) throw new McpHintException("INVALID_ARGUMENT", key + " is required", hint, false);
+        if (!(value instanceof Number number)) throw new IllegalArgumentException(key + " must be an integer");
+        var result = number.intValue();
+        if (result < min || result > max) throw new IllegalArgumentException(key + " is outside the allowed range");
+        return result;
+    }
+
+    private static Integer optionalModelIntOrNull(Map<String, Object> values, String key, int min, int max) {
+        var value = values.get(key);
+        if (value == null) return null;
+        if (!(value instanceof Number number)) throw new IllegalArgumentException(key + " must be an integer");
+        var result = number.intValue();
+        if (result < min || result > max) throw new IllegalArgumentException(key + " is outside the allowed range");
+        return result;
     }
 
     private static int optionalModelInt(Map<String, Object> values, String key, int min, int max, int fallback) {
@@ -1128,12 +1396,12 @@ public class McpConfiguration {
 
     private static McpSchema.CallToolResult artifactPutCore(AgentRegistry agents, TaskService tasks,
                                                         McpAccessService access, ArtifactTransferService transfers,
-                                                        TaskOrigin origin, McpSchema.CallToolRequest request) {
+                                                        TaskOrigin origin, Set<String> scopes, McpSchema.CallToolRequest request) {
         try {
             var args = args(request, ArtifactPutCoreArgs.class);
             if (args.file() == null) throw new IllegalArgumentException("file is required");
-            var waitMs = executionWaitMs(args.waitMs(), 25000);
-            access.authorizeTool(origin, args.machineId(), "artifact");
+            authorizeMachineTool(agents, access, origin, scopes, args.machineId(), "artifact");
+            var waitMs = smartWaitMs(agents, args.machineId(), args.waitMs(), DEFAULT_ONLINE_WAIT_MS, 25000);
             var cwd = resolveCwd(agents, args.machineId(), args.cwd());
             var command = new TaskCommand("", TaskKind.FILE_TRANSFER, "file_transfer", null, cwd, Map.of(), 0, null, Instant.now(), null, 0, null);
             var create = new CreateTaskRequest(args.machineId(), command, args.idempotencyKey(),
@@ -1151,6 +1419,9 @@ public class McpConfiguration {
             var payload = new LinkedHashMap<String, Object>();
             payload.put("task", taskMap(finalTask));
             payload.put("transfer", transferMap(finalTransfer));
+            if (!TaskStatus.terminal(finalTask.status())) {
+                payload.put("next_hint", pendingTaskHint(finalTask, isMachineOffline(agents, args.machineId())));
+            }
             return structuredJson(payload);
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
@@ -1162,12 +1433,13 @@ public class McpConfiguration {
 
     private static McpSchema.CallToolResult artifactGetCore(AgentRegistry agents, TaskService tasks,
                                                          McpAccessService access, ArtifactTransferService transfers,
-                                                        TaskOrigin origin, McpSchema.CallToolRequest request) {
+                                                        TaskOrigin origin, Set<String> scopes, McpSchema.CallToolRequest request) {
         try {
             var args = args(request, ArtifactGetCoreArgs.class);
             var deliveryMode = normalizeDeliveryMode(args.deliveryMode());
-            var waitMs = artifactWaitMs(deliveryMode, args.waitMs());
-            access.authorizeTool(origin, args.machineId(), "artifact");
+            authorizeMachineTool(agents, access, origin, scopes, args.machineId(), "artifact");
+            var waitMs = args.waitMs() == null && isMachineOffline(agents, args.machineId())
+                    ? 0 : artifactWaitMs(deliveryMode, args.waitMs());
             var cwd = resolveCwd(agents, args.machineId(), args.cwd());
             var command = new TaskCommand("", TaskKind.FILE_TRANSFER, "file_transfer", null, cwd, Map.of(), 0, null, Instant.now(), null, 0, null);
             var create = new CreateTaskRequest(args.machineId(), command, args.idempotencyKey(),
@@ -1185,6 +1457,8 @@ public class McpConfiguration {
             payload.put("transfer", transferMap(finalTransfer));
             if (fileReady(finalTransfer)) {
                 payload.put("file", artifactFileMap(finalTransfer, transfers, origin));
+            } else if (!TaskStatus.terminal(finalTask.status())) {
+                payload.put("next_hint", pendingTaskHint(finalTask, isMachineOffline(agents, args.machineId())));
             }
             return artifactHandleResult(payload);
         } catch (InterruptedException exception) {
@@ -1195,16 +1469,17 @@ public class McpConfiguration {
         }
     }
 
-    private static McpSchema.CallToolResult artifactReadCore(McpAccessService access, ArtifactTransferService transfers,
-                                                         TaskOrigin origin,
-                                                         McpSchema.CallToolRequest request) {
+    private static McpSchema.CallToolResult artifactReadCore(AgentRegistry agents, McpAccessService access,
+                                                             ArtifactTransferService transfers,
+                                                             TaskOrigin origin, Set<String> scopes,
+                                                             McpSchema.CallToolRequest request) {
         try {
             var args = args(request, ArtifactReadCoreArgs.class);
             var deliveryMode = normalizeDeliveryMode(args.deliveryMode());
             var descriptor = args.artifactId() == null || args.artifactId().isBlank()
                     ? transfers.findByTransfer(args.transferId(), origin).orElseThrow(() -> new IllegalArgumentException("artifact or transfer id is required"))
                     : transfers.findByArtifact(args.artifactId(), origin).orElseThrow(() -> new IllegalArgumentException("artifact not found"));
-            access.authorizeTool(origin, descriptor.machineId(), "artifact");
+            authorizeMachineTool(agents, access, origin, scopes, descriptor.machineId(), "artifact");
             var payload = new LinkedHashMap<String, Object>();
             payload.put("transfer", transferDetailMap(descriptor, fileReady(descriptor)));
             if (fileReady(descriptor)) {
@@ -1308,16 +1583,19 @@ public class McpConfiguration {
         return bounded;
     }
 
-    private static int executionWaitMs(Integer requested) {
-        return executionWaitMs(requested, 15000);
+    static int smartWaitMs(AgentRegistry agents, String machineId, Integer requested, int onlineDefaultMs, int maxWaitMs) {
+        if (requested != null) {
+            if (requested < 0 || requested > maxWaitMs) {
+                throw new IllegalArgumentException("wait_ms must be between 0 and " + maxWaitMs);
+            }
+            return requested;
+        }
+        return isMachineOffline(agents, machineId) ? 0 : onlineDefaultMs;
     }
 
-    private static int executionWaitMs(Integer requested, int maxWaitMs) {
-        var waitMs = requested == null ? 0 : requested;
-        if (waitMs < 0 || waitMs > maxWaitMs) {
-            throw new IllegalArgumentException("wait_ms must be between 0 and " + maxWaitMs);
-        }
-        return waitMs;
+    private static boolean isMachineOffline(AgentRegistry agents, String machineId) {
+        if (agents == null || machineId == null || machineId.isBlank()) return true;
+        return !agents.findMachine(machineId, Instant.now()).map(MachineView::online).orElse(false);
     }
 
     private static Map<String, Object> artifactFileMap(ArtifactTransferService.TransferDescriptor descriptor,
@@ -1380,7 +1658,8 @@ public class McpConfiguration {
     }
 
     private static McpSchema.CallToolResult machinesListCore(AgentRegistry agents, McpAccessService access,
-                                                         TaskOrigin origin, McpSchema.CallToolRequest request) {
+                                                             TaskOrigin origin, Set<String> scopes,
+                                                             McpSchema.CallToolRequest request) {
         try {
             var args = args(request, MachinesCoreArgs.class);
             var offset = Math.max(0, args.offset() == null ? 0 : args.offset());
@@ -1392,11 +1671,13 @@ public class McpConfiguration {
             var query = args.query() == null ? "" : args.query().trim().toLowerCase(java.util.Locale.ROOT);
             if (query.length() > 256 || query.indexOf('\u0000') >= 0) throw new IllegalArgumentException("query is invalid");
             var visible = all.stream().filter(machine -> access.canReadMachine(origin, machine.id()))
-                    .filter(machine -> query.isEmpty() || (machine.id() + " " + machine.name() + " " + machine.hostname())
-                            .toLowerCase(java.util.Locale.ROOT).contains(query)).toList();
+                    .filter(machine -> query.isEmpty() || matchesMachineQuery(machine, query)).toList();
             var machines = offset >= visible.size() ? List.<MachineView>of()
                     : visible.subList(offset, Math.min(visible.size(), offset + limit));
-            var values = machines.stream().map(McpConfiguration::machineSummary).toList();
+            var values = machines.stream()
+                    .map(machine -> machineSummary(machine, McpAccessService.visibleMcpTools(
+                            access.grantedToolsForMachine(origin, machine.id()), scopes, machine.capabilities())))
+                    .toList();
             var total = visible.size();
             var payload = new LinkedHashMap<String, Object>();
             payload.put("machines", values);
@@ -1411,15 +1692,31 @@ public class McpConfiguration {
         }
     }
 
+    private static boolean matchesMachineQuery(MachineView machine, String query) {
+        var tagsText = machine.tags() == null ? "" : String.join(" ", machine.tags());
+        var searchable = String.join(" ",
+                textOrEmpty(machine.id()),
+                textOrEmpty(machine.name()),
+                textOrEmpty(machine.hostname()),
+                textOrEmpty(machine.os()),
+                tagsText,
+                textOrEmpty(machine.description())).toLowerCase(java.util.Locale.ROOT);
+        return searchable.contains(query);
+    }
+
     private static McpSchema.CallToolResult machineInfoCore(AgentRegistry agents, McpAccessService access,
-                                                        TaskOrigin origin, McpSchema.CallToolRequest request) {
+                                                            TaskOrigin origin, Set<String> scopes,
+                                                            McpSchema.CallToolRequest request) {
         try {
             var args = args(request, MachineInfoCoreArgs.class);
             if (!access.canReadMachine(origin, args.machineId())) {
-                throw new SecurityException("MCP credential cannot access this machine");
+                throw new McpHintException("FORBIDDEN", "MCP credential cannot access this machine",
+                        "Call machines(operation='list') to inspect the machines authorized for this credential.", false);
             }
             var machine = agents.findMachine(args.machineId(), Instant.now()).orElseThrow(() -> new IllegalArgumentException("machine not found"));
-            return json(Map.of("machine", machineMap(machine)));
+            var allowedTools = McpAccessService.visibleMcpTools(
+                    access.grantedToolsForMachine(origin, machine.id()), scopes, machine.capabilities());
+            return json(Map.of("machine", machineMap(machine, allowedTools)));
         } catch (Exception exception) {
             return error(exception);
         }
@@ -1427,14 +1724,14 @@ public class McpConfiguration {
 
     private static McpSchema.CallToolResult commandCore(AgentRegistry agents, TaskService tasks,
                                                          McpAccessService access,
-                                                         TaskOrigin origin,
+                                                         TaskOrigin origin, Set<String> scopes,
                                                          McpSchema.CallToolRequest request) {
         try {
             var args = args(request, CommandCoreArgs.class);
-            var waitMs = executionWaitMs(args.waitMs());
             var limit = initialOutputLimit(args.limit());
             var sourceEncoding = TaskOutputText.validateEncoding(args.sourceEncoding());
-            access.authorizeTool(origin, args.machineId(), "command");
+            authorizeMachineTool(agents, access, origin, scopes, args.machineId(), "command");
+            var waitMs = smartWaitMs(agents, args.machineId(), args.waitMs(), DEFAULT_ONLINE_WAIT_MS, 15000);
             var timeout = args.timeoutSeconds() == null ? 0 : args.timeoutSeconds();
             var cwd = resolveCwd(agents, args.machineId(), args.cwd());
             var command = new com.prodigalgal.remotecontrolmcp.protocol.TaskCommand("", com.prodigalgal.remotecontrolmcp.protocol.TaskKind.COMMAND,
@@ -1446,7 +1743,10 @@ public class McpConfiguration {
                 var cursor = TaskStatus.FAILED.equals(view.status()) ? Math.max(0L, view.outputBytes() - limit) : 0L;
                 return taskResult(tasks, origin, view, cursor, limit, false, true, true, sourceEncoding);
             }
-            return json(Map.of("task", taskMap(task)));
+            var payload = new LinkedHashMap<String, Object>();
+            payload.put("task", taskMap(task));
+            payload.put("next_hint", pendingTaskHint(task, isMachineOffline(agents, args.machineId())));
+            return json(payload);
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
             return error(exception);
@@ -1457,13 +1757,13 @@ public class McpConfiguration {
 
     private static McpSchema.CallToolResult browserCore(AgentRegistry agents, TaskService tasks,
                                                     McpAccessService access,
-                                                    TaskOrigin origin,
+                                                    TaskOrigin origin, Set<String> scopes,
                                                     McpSchema.CallToolRequest request) {
         try {
             var args = args(request, BrowserCoreArgs.class);
-            var waitMs = executionWaitMs(args.waitMs());
             var limit = initialOutputLimit(args.limit());
-            access.authorizeTool(origin, args.machineId(), "browser");
+            authorizeMachineTool(agents, access, origin, scopes, args.machineId(), "browser");
+            var waitMs = smartWaitMs(agents, args.machineId(), args.waitMs(), DEFAULT_ONLINE_WAIT_MS, 15000);
             var machine = agents.findMachine(args.machineId(), Instant.now()).orElseThrow(() -> new IllegalArgumentException("machine not found"));
             if (!machine.capabilities().contains("browser")) throw new IllegalArgumentException("machine does not advertise browser capability");
             var timeout = args.timeoutSeconds() == null ? 300 : args.timeoutSeconds();
@@ -1474,7 +1774,10 @@ public class McpConfiguration {
                     null, "", "low", false, origin), "mcp", origin);
             if (waitMs > 0) return immediateTaskResult(tasks, origin,
                     tasks.waitForTerminal(origin, created.id(), Duration.ofMillis(waitMs)), limit, Boolean.TRUE.equals(args.detail()));
-            return json(Map.of("task", taskMap(created)));
+            var payload = new LinkedHashMap<String, Object>();
+            payload.put("task", taskMap(created));
+            payload.put("next_hint", pendingTaskHint(created, !machine.online()));
+            return json(payload);
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
             return error(exception);
@@ -1485,12 +1788,11 @@ public class McpConfiguration {
 
     private static McpSchema.CallToolResult desktopCore(AgentRegistry agents, TaskService tasks,
                                                     McpAccessService access,
-                                                    TaskOrigin origin,
+                                                    TaskOrigin origin, Set<String> scopes,
                                                     McpSchema.CallToolRequest request) {
         try {
             var args = args(request, DesktopCoreArgs.class);
-            var operation = args.operation() == null ? "" : args.operation().trim().toLowerCase();
-            var waitMs = executionWaitMs(args.waitMs());
+            var operation = args.operation() == null ? "" : args.operation().trim().toLowerCase(java.util.Locale.ROOT);
             var limit = initialOutputLimit(args.limit());
             if (!"screenshot".equals(operation) && !"screenshot_region".equals(operation) && !"screens".equals(operation) && !"windows".equals(operation) && !"launch".equals(operation)
                     && !"click".equals(operation) && !"double_click".equals(operation) && !"right_click".equals(operation)
@@ -1499,7 +1801,8 @@ public class McpConfiguration {
                     && !"clipboard_write".equals(operation) && !"focus".equals(operation)) {
                 throw new IllegalArgumentException("unsupported desktop operation");
             }
-            access.authorizeTool(origin, args.machineId(), "desktop");
+            authorizeMachineTool(agents, access, origin, scopes, args.machineId(), "desktop");
+            var waitMs = smartWaitMs(agents, args.machineId(), args.waitMs(), DEFAULT_ONLINE_WAIT_MS, 15000);
             var machine = agents.findMachine(args.machineId(), Instant.now()).orElseThrow(() -> new IllegalArgumentException("machine not found"));
             if (!machine.capabilities().contains("desktop")) throw new IllegalArgumentException("machine does not advertise desktop capability");
             var timeout = args.timeoutSeconds() == null ? 30 : args.timeoutSeconds();
@@ -1513,7 +1816,10 @@ public class McpConfiguration {
                     null, "", "low", false, origin), "mcp", origin);
             if (waitMs > 0) return immediateTaskResult(tasks, origin,
                     tasks.waitForTerminal(origin, created.id(), Duration.ofMillis(waitMs)), limit);
-            return json(Map.of("task", taskMap(created)));
+            var payload = new LinkedHashMap<String, Object>();
+            payload.put("task", taskMap(created));
+            payload.put("next_hint", pendingTaskHint(created, !machine.online()));
+            return json(payload);
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
             return error(exception);
@@ -1600,9 +1906,22 @@ public class McpConfiguration {
         }
         if (includeOutput && "files".equals(view.kind())) {
             var fileResult = FileOperationService.result(tasks, origin, view);
-            if (fileResult != null) payload.put("result", fileResult);
+            if (fileResult != null) {
+                payload.put("result", fileResult);
+                if (Boolean.TRUE.equals(fileResult.get("has_more"))) {
+                    if (fileResult.get("next_offset") != null) {
+                        payload.put("next_hint", "More entries available; call files_read with offset=" + fileResult.get("next_offset") + ".");
+                    } else if (fileResult.get("next_cursor") != null) {
+                        payload.put("next_hint", "More file text available; call files_read(operation='read') with offset=" + fileResult.get("next_cursor") + ".");
+                    }
+                }
+            } else if (!TaskStatus.terminal(view.status())) {
+                payload.put("next_hint", pendingTaskHint(view, false));
+            }
             return json(payload);
         }
+        var hasMoreOutput = false;
+        var nextCursorForHint = 0L;
         if (includeOutput) {
             var structuredBrowser = "browser".equals(view.kind()) && cursor == 0;
             var page = structuredBrowser ? tasks.readOutput(origin, view.id(), cursor, MAX_OUTPUT_PAGE) : null;
@@ -1630,6 +1949,10 @@ public class McpConfiguration {
                     output.put("next_cursor", text.nextCursor());
                     output.put("more", text.more());
                     payload.put("output", output);
+                    if (text.more()) {
+                        hasMoreOutput = true;
+                        nextCursorForHint = text.nextCursor();
+                    }
                 }
             } else if (page.data().length > 0 || page.more()) {
                 var output = new LinkedHashMap<String, Object>();
@@ -1638,6 +1961,10 @@ public class McpConfiguration {
                 output.put("next_cursor", page.nextCursor());
                 output.put("more", page.more());
                 payload.put("output", output);
+                if (page.more()) {
+                    hasMoreOutput = true;
+                    nextCursorForHint = page.nextCursor();
+                }
             }
         }
         // Browser and desktop tasks can finish with a screenshot or another
@@ -1649,6 +1976,12 @@ public class McpConfiguration {
         // available through the authenticated console artifact endpoint
         // without inflating MCP context with binary/base64 data.
         if (view.artifactBytes() <= 0) {
+            if (!TaskStatus.terminal(view.status())) {
+                payload.put("next_hint", pendingTaskHint(view, false));
+            } else if (hasMoreOutput) {
+                payload.put("next_hint", "More output is available; call task_read(task_id='" + view.id()
+                        + "', cursor=" + nextCursorForHint + ") or tail_bytes=8192 for the end.");
+            }
             return json(payload);
         }
         var metadata = new LinkedHashMap<String, Object>();
@@ -1658,7 +1991,15 @@ public class McpConfiguration {
         var inlineImage = includeArtifact && isInlineImage(view.artifactMime(), view.artifactBytes());
         if (inlineImage) metadata.put("inline", true);
         payload.put("artifact", metadata);
-        if (!inlineImage) return json(payload);
+        if (!inlineImage) {
+            if (!TaskStatus.terminal(view.status())) {
+                payload.put("next_hint", pendingTaskHint(view, false));
+            } else if (isInlineImage(view.artifactMime(), view.artifactBytes())) {
+                payload.put("next_hint", "Image artifact ready; call task_read(task_id='" + view.id()
+                        + "', include_artifact=true) to inspect the image.");
+            }
+            return json(payload);
+        }
         var artifact = tasks.readArtifact(origin, view.id());
         if (artifact.isEmpty()) return json(payload);
         var value = artifact.get();
@@ -1714,8 +2055,8 @@ public class McpConfiguration {
 
     private static List<String> oauthScopesForTool(String name) {
         return switch (name) {
-            case "machines", "task_read", "file_card" -> List.of("mcp:read");
-            case "artifact", "files" -> List.of("mcp:read", "mcp:execute");
+            case "machines", "files_read", "desktop_observe", "task_read", "file_card" -> List.of("mcp:read");
+            case "artifact" -> List.of("mcp:read", "mcp:execute");
             default -> List.of("mcp:execute");
         };
     }
@@ -1726,21 +2067,44 @@ public class McpConfiguration {
     }
 
     /**
-     * Keep the default machine discovery response useful for routing without
-     * copying runtime budgets, paths, timestamps, or host metadata into the
-     * model transcript.  Those fields remain available through machines(detail).
+     * Compact machine discovery card for routing: includes semantic tags,
+     * description, credential-authorized tools, and minimal environment hints
+     * without copying full runtime budgets or timestamps into the transcript.
      */
-    private static Map<String, Object> machineSummary(MachineView machine) {
+    private static Map<String, Object> machineSummary(MachineView machine, List<String> allowedTools) {
         var value = new LinkedHashMap<String, Object>();
         value.put("id", machine.id());
         value.put("name", machine.name());
         value.put("os", machine.os());
         value.put("arch", machine.arch());
         value.put("version", textOrEmpty(machine.version()));
+        if (machine.tags() != null && !machine.tags().isEmpty()) {
+            value.put("tags", machine.tags());
+        }
+        if (machine.description() != null && !machine.description().isBlank()) {
+            value.put("description", machine.description());
+        }
         var capabilities = machine.capabilities() == null ? List.<String>of() : machine.capabilities();
         var visibleCapabilities = capabilities.stream().limit(16).toList();
         value.put("capabilities", visibleCapabilities);
         if (capabilities.size() > visibleCapabilities.size()) value.put("capabilities_truncated", true);
+        value.put("allowed_tools", allowedTools == null ? List.of() : allowedTools);
+        var envHint = new LinkedHashMap<String, Object>();
+        envHint.put("shell", textOrEmpty(machine.os()).toLowerCase(java.util.Locale.ROOT).startsWith("win") ? "powershell" : "sh");
+        if (machine.defaultCwd() != null && !machine.defaultCwd().isBlank()) {
+            envHint.put("default_cwd", machine.defaultCwd());
+        }
+        var runtime = machine.runtime();
+        if (runtime != null && runtime.userContext() != null) {
+            var context = runtime.userContext();
+            if (context.desktopPath() != null && !context.desktopPath().isBlank()) {
+                envHint.put("desktop_path", context.desktopPath());
+            }
+            if (context.interactiveUser() != null && !context.interactiveUser().isBlank()) {
+                envHint.put("interactive_user", context.interactiveUser());
+            }
+        }
+        value.put("env_hint", envHint);
         value.put("online", machine.online());
         return value;
     }
@@ -1749,7 +2113,7 @@ public class McpConfiguration {
         return value == null ? "" : value;
     }
 
-    private static Map<String, Object> machineMap(MachineView machine) {
+    private static Map<String, Object> machineMap(MachineView machine, List<String> allowedTools) {
         var value = new LinkedHashMap<String, Object>();
         value.put("id", machine.id());
         value.put("name", machine.name());
@@ -1758,8 +2122,15 @@ public class McpConfiguration {
         value.put("os", machine.os());
         value.put("arch", machine.arch());
         value.put("version", machine.version());
+        if (machine.tags() != null && !machine.tags().isEmpty()) {
+            value.put("tags", machine.tags());
+        }
+        if (machine.description() != null && !machine.description().isBlank()) {
+            value.put("description", machine.description());
+        }
         value.put("default_cwd", machine.defaultCwd());
         value.put("capabilities", machine.capabilities());
+        value.put("allowed_tools", allowedTools == null ? List.of() : allowedTools);
         // Runtime self-description is a fixed-size, non-secret projection.
         // Keep it on the machine record rather than exposing raw process or
         // environment details to the MCP client.
@@ -1933,6 +2304,42 @@ public class McpConfiguration {
         }
     }
 
+    private static Set<String> principalScopes(McpAsyncServerExchange exchange) {
+        if (exchange == null || exchange.transportContext() == null) return Set.of();
+        var value = exchange.transportContext().get("rcm.principal");
+        return value instanceof McpPrincipal principal ? principal.scopes() : Set.of();
+    }
+
+    private static void authorizeMachineTool(AgentRegistry agents, McpAccessService access,
+                                             TaskOrigin origin, Set<String> scopes,
+                                             String machineId, String bucket) {
+        try {
+            access.authorizeTool(origin, machineId, bucket);
+        } catch (SecurityException denied) {
+            if (access.canReadMachine(origin, machineId)) {
+                var caps = agents == null ? null
+                        : agents.findMachine(machineId, Instant.now()).map(MachineView::capabilities).orElse(null);
+                var allowed = McpAccessService.visibleMcpTools(
+                        access.grantedToolsForMachine(origin, machineId), scopes, caps);
+                var hint = allowed.isEmpty()
+                        ? "This credential has no executable tools enabled on machine '" + machineId + "'."
+                        : "Authorized tools on machine '" + machineId + "': " + String.join(", ", allowed) + ".";
+                throw new McpHintException("FORBIDDEN", denied.getMessage(), hint, false);
+            }
+            throw new McpHintException("FORBIDDEN", denied.getMessage(),
+                    "Call machines(operation='list') to inspect the machines and tools authorized for this credential.", false);
+        }
+    }
+
+    private static String pendingTaskHint(TaskView task, boolean offline) {
+        if (offline) {
+            return "Machine is currently offline; task is queued. Check machines(operation='list') or poll later with task_read(task_id='"
+                    + task.id() + "', include_output=false, change_seq=" + task.changeSequence() + ").";
+        }
+        return "Task is still " + task.status() + "; call task_read(task_id='" + task.id()
+                + "', change_seq=" + task.changeSequence() + ", wait_ms=5000) to continue—do not re-run the action.";
+    }
+
     private static void requireScope(McpAsyncServerExchange exchange, String scope) {
         if (exchange == null || exchange.transportContext() == null) {
             throw new SecurityException("MCP transport principal is missing");
@@ -1982,15 +2389,47 @@ public class McpConfiguration {
     private static McpSchema.CallToolResult error(Exception exception) {
         var message = exception.getMessage() == null ? exception.getClass().getSimpleName() : exception.getMessage();
         message = SensitiveValueRedactor.redact(message);
+        var errorBody = new LinkedHashMap<String, Object>();
+        errorBody.put("code", errorCode(exception));
+        errorBody.put("message", compact(message, 2048));
+        errorBody.put("retryable", isRetryable(exception));
+        var hint = errorHint(exception, message);
+        if (hint != null && !hint.isBlank()) {
+            errorBody.put("hint", compact(hint, 512));
+        }
         var payload = new LinkedHashMap<String, Object>();
         payload.put("kind", "error");
-        payload.put("error", Map.of("code", errorCode(exception), "message", compact(message, 2048),
-                "retryable", isRetryable(exception)));
+        payload.put("error", errorBody);
         return McpSchema.CallToolResult.builder().isError(true)
                 .structuredContent(payload).addTextContent(jsonText(payload)).build();
     }
 
+    private static String errorHint(Exception exception, String message) {
+        if (exception instanceof McpHintException hinted && hinted.hint() != null && !hinted.hint().isBlank()) {
+            return hinted.hint();
+        }
+        if (message == null) return null;
+        var lower = message.toLowerCase(java.util.Locale.ROOT);
+        if (lower.contains("machine not found")) {
+            return "Call machines(operation='list') to discover valid machine_id values.";
+        }
+        if (lower.contains("machine is offline")) {
+            return "The target machine is offline. Check machines(operation='list') for online machines or retry once the Agent reconnects.";
+        }
+        if (lower.contains("does not advertise browser capability")) {
+            return "This machine does not support browser automation. Check machines(operation='list') allowed_tools for a browser-capable machine.";
+        }
+        if (lower.contains("does not advertise desktop capability")) {
+            return "This machine does not support desktop GUI control. Check machines(operation='list') allowed_tools for a desktop-capable machine.";
+        }
+        if (lower.contains("task not found")) {
+            return "Verify task_id from the original tool response; tasks are scoped to the authenticated credential.";
+        }
+        return null;
+    }
+
     private static String errorCode(Exception exception) {
+        if (exception instanceof McpHintException hinted) return hinted.code();
         if (exception instanceof SecurityException) return "FORBIDDEN";
         if (exception instanceof IllegalArgumentException) return "INVALID_ARGUMENT";
         if (exception instanceof InterruptedException) return "INTERRUPTED";
@@ -1998,9 +2437,27 @@ public class McpConfiguration {
     }
 
     private static boolean isRetryable(Exception exception) {
+        if (exception instanceof McpHintException hinted) return hinted.retryable();
         return exception instanceof InterruptedException
                 || exception instanceof java.util.concurrent.TimeoutException
                 || exception.getClass().getSimpleName().toLowerCase(java.util.Locale.ROOT).contains("transient");
+    }
+
+    private static final class McpHintException extends RuntimeException {
+        private final String code;
+        private final String hint;
+        private final boolean retryable;
+
+        McpHintException(String code, String message, String hint, boolean retryable) {
+            super(message);
+            this.code = code;
+            this.hint = hint;
+            this.retryable = retryable;
+        }
+
+        String code() { return code; }
+        String hint() { return hint; }
+        boolean retryable() { return retryable; }
     }
 
     private static <T> T args(McpSchema.CallToolRequest request, Class<T> type) {

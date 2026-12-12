@@ -56,7 +56,7 @@ export function matchesMachine(machine: Machine | DemoMachine, query: string): b
   const needle = query.trim().toLocaleLowerCase()
   if (!needle) return true
   const searchable = 'id' in machine
-    ? [machine.id, machine.name, machine.hostId, machine.hostname, machine.os, machine.arch, machine.version, ...machine.capabilities]
+    ? [machine.id, machine.name, machine.hostId, machine.hostname, machine.os, machine.arch, machine.version, machine.description, ...machine.tags, ...machine.capabilities]
     : [machine.name, machine.host, machine.role, machine.os, machine.state]
   return searchable.filter(Boolean).some((value) => String(value).toLocaleLowerCase().includes(needle))
 }

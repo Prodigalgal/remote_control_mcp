@@ -73,6 +73,108 @@ public final class McpAccessService {
         return hasGrant(tokenId, machine, "machines");
     }
 
+    /** Union of permission buckets granted to this credential across all machines. */
+    public Set<String> grantedToolsForToken(TaskOrigin origin) {
+        if (origin != null && origin.isConfigured()) return TOOLS;
+        var tokenId = requiredId(origin == null ? null : origin.tokenId(), "token_id");
+        if (jdbc == null) {
+            var granted = new LinkedHashSet<String>();
+            memory.values().stream()
+                    .filter(value -> tokenId.equals(value.tokenId()) && active(value))
+                    .forEach(value -> granted.addAll(value.tools()));
+            return Set.copyOf(granted);
+        }
+        try {
+            var rows = jdbc.query("""
+                    SELECT g.tools_json
+                      FROM rcm_mcp_token_machine_grant g
+                      JOIN rcm_mcp_token t ON t.token_id = g.token_id
+                      JOIN rcm_principal p ON p.principal_id = t.principal_id
+                     WHERE g.token_id = ?
+                       AND (g.expires_at IS NULL OR g.expires_at > CURRENT_TIMESTAMP)
+                       AND t.revoked_at IS NULL
+                       AND (t.expires_at IS NULL OR t.expires_at > CURRENT_TIMESTAMP)
+                       AND p.status = 'active'
+                    """, ps -> ps.setString(1, tokenId), (rs, row) -> parseTools(rs.getString("tools_json")));
+            var granted = new LinkedHashSet<String>();
+            rows.forEach(granted::addAll);
+            return Set.copyOf(granted);
+        } catch (DataAccessException failure) {
+            throw new SecurityException("credential access policy is unavailable", failure);
+        }
+    }
+
+    /** Permission buckets granted to this credential on one specific machine (including wildcard grants). */
+    public Set<String> grantedToolsForMachine(TaskOrigin origin, String machineId) {
+        if (origin != null && origin.isConfigured()) return TOOLS;
+        var tokenId = requiredId(origin == null ? null : origin.tokenId(), "token_id");
+        var machine = requiredId(machineId, "machine_id");
+        if (jdbc == null) {
+            var granted = new LinkedHashSet<String>();
+            var direct = memory.get(key(tokenId, machine));
+            if (active(direct)) granted.addAll(direct.tools());
+            var wildcard = memory.get(key(tokenId, "*"));
+            if (active(wildcard)) granted.addAll(wildcard.tools());
+            return Set.copyOf(granted);
+        }
+        try {
+            var rows = jdbc.query("""
+                    SELECT g.tools_json
+                      FROM rcm_mcp_token_machine_grant g
+                      JOIN rcm_mcp_token t ON t.token_id = g.token_id
+                      JOIN rcm_principal p ON p.principal_id = t.principal_id
+                     WHERE g.token_id = ? AND (g.agent_id = ? OR g.agent_id = '*')
+                       AND (g.expires_at IS NULL OR g.expires_at > CURRENT_TIMESTAMP)
+                       AND t.revoked_at IS NULL
+                       AND (t.expires_at IS NULL OR t.expires_at > CURRENT_TIMESTAMP)
+                       AND p.status = 'active'
+                    """, ps -> { ps.setString(1, tokenId); ps.setString(2, machine); },
+                    (rs, row) -> parseTools(rs.getString("tools_json")));
+            var granted = new LinkedHashSet<String>();
+            rows.forEach(granted::addAll);
+            return Set.copyOf(granted);
+        } catch (DataAccessException failure) {
+            throw new SecurityException("credential access policy is unavailable", failure);
+        }
+    }
+
+    /**
+     * Resolve granted permission buckets + OAuth/token scopes (+ optional machine
+     * capabilities) into the concrete MCP v2 tool names the model can call.
+     */
+    public static List<String> visibleMcpTools(Set<String> buckets, Set<String> scopes, List<String> machineCapabilities) {
+        var granted = buckets == null ? Set.<String>of() : buckets;
+        var canRead = scopes == null || scopes.isEmpty() || scopes.contains("mcp:read");
+        var canExecute = scopes == null || scopes.isEmpty() || scopes.contains("mcp:execute");
+        var tools = new java.util.ArrayList<String>();
+        if (machineCapabilities == null && canRead) tools.add("machines");
+        if (granted.contains("files") && supportsCapability(machineCapabilities, "files")) {
+            if (canRead) tools.add("files_read");
+            if (canExecute) tools.add("files_write");
+        }
+        if (granted.contains("command") && canExecute && supportsCapability(machineCapabilities, "command")) {
+            tools.add("command");
+        }
+        if (granted.contains("desktop") && supportsCapability(machineCapabilities, "desktop")) {
+            if (canRead) tools.add("desktop_observe");
+            if (canExecute) tools.add("desktop_act");
+        }
+        if (granted.contains("browser") && canExecute && supportsCapability(machineCapabilities, "browser")) {
+            tools.add("browser");
+        }
+        if (granted.contains("artifact") && supportsCapability(machineCapabilities, "file_transfer")) {
+            if (canRead || canExecute) tools.add("artifact");
+            if (canRead) tools.add("file_card");
+        }
+        if (granted.contains("task_read") && canRead) tools.add("task_read");
+        if (granted.contains("task_cancel") && canExecute) tools.add("task_cancel");
+        return List.copyOf(tools);
+    }
+
+    private static boolean supportsCapability(List<String> machineCapabilities, String required) {
+        return machineCapabilities == null || machineCapabilities.contains(required);
+    }
+
     /** Non-secret permission summaries for one bounded Console credential page. */
     Map<String, Map<String, Set<String>>> listTokenMachinePermissions(List<String> tokenIds) {
         if (tokenIds == null || tokenIds.isEmpty()) return Map.of();

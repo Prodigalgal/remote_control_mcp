@@ -144,7 +144,7 @@ export function getAuditBehaviorMeta(eventType: string): AuditBehaviorMeta {
   if (type.includes('rollback') || type.includes('gc') || type.includes('purge')) {
     return { domain: 'config', category: '治理 / 回滚', tone: 'warning', accentColor: 'var(--accent-amber)' }
   }
-  if (type.startsWith('agent.config') || type.startsWith('config.')) {
+  if (type.startsWith('agent.config') || type.startsWith('agent.metadata') || type.startsWith('config.')) {
     return { domain: 'config', category: '配置变更', tone: 'cyan', accentColor: 'var(--accent-cyan)' }
   }
   return { domain: 'config', category: '系统事件', tone: 'muted', accentColor: 'var(--text-tertiary)' }

@@ -101,6 +101,12 @@ session="$(awk 'tolower($1) == "mcp-session-id:" {print $2; exit}' "$tmp/rpc-1.h
 tools="$(rpc 2 tools/list "$session")"
 grep -q '"name":"machines"' <<<"$tools"
 grep -q '"name":"command"' <<<"$tools"
+for unauthorized in '"name":"browser"' '"name":"files_read"' '"name":"files_write"' '"name":"desktop_observe"' '"name":"desktop_act"'; do
+  if grep -q "$unauthorized" <<<"$tools"; then
+    echo "MCP tools/list leaked unauthorized tool: $unauthorized" >&2
+    exit 1
+  fi
+done
 metrics="$(curl --silent --show-error --fail --max-time 5 \
   -H 'Authorization: Bearer smoke-admin-token' \
   -H 'Accept: text/plain' \

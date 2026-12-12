@@ -1,27 +1,53 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { FileCodeIcon, PlusIcon, ServerIcon, SettingsIcon, TerminalIcon } from '../icons/Icons'
 import { StatusBadge } from '../components/StatusBadge'
 import { CopyButton } from '../components/CopyButton'
 import { EmptyState } from '../components/EmptyState'
 import { PaginationBar } from '../components/PaginationBar'
+import { useToast } from '../components/ToastProvider'
 import type { PageId } from '../components/Sidebar'
-import { listMachinesPage, type Machine } from '../api'
+import { listMachinesPage, updateMachineMetadata, type Machine } from '../api'
 import { matchesMachine, usePagedTail, usePagination } from '../utils'
 import { formatBytes, formatDateTime } from '../lib/format'
+
+const PRESET_TAGS = ['主力开发机', '个人电脑', '生产节点', '测试机', '办公机', '构建机']
+
+function parseTagsInput(raw: string): string[] {
+  const seen = new Set<string>()
+  const result: string[] = []
+  for (const part of raw.split(/[,，、;\n\r\s]+/)) {
+    const trimmed = part.trim()
+    if (!trimmed) continue
+    const key = trimmed.toLocaleLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    result.push(trimmed)
+  }
+  return result
+}
 
 interface MachinesViewProps {
   rows: Machine[] | null
   token: string
   onEnroll: () => void
   onNavigate: (page: PageId, machineId?: string) => void
+  onMachineUpdated?: (machine: Machine) => void
   query: string
 }
 
-export function MachinesView({ rows, token, onEnroll, onNavigate, query }: MachinesViewProps) {
+export function MachinesView({ rows, token, onEnroll, onNavigate, onMachineUpdated, query }: MachinesViewProps) {
+  const notify = useToast()
   const [filter, setFilter] = useState<'all' | 'online' | 'offline'>('all')
   const [selectedId, setSelectedId] = useState('')
+  const [tagsDraft, setTagsDraft] = useState('')
+  const [descriptionDraft, setDescriptionDraft] = useState('')
+  const [savingMetadata, setSavingMetadata] = useState(false)
+  const [localOverrides, setLocalOverrides] = useState<Record<string, Machine>>({})
   const paged = usePagedTail(rows, 200, (offset, limit) => listMachinesPage(token, offset, limit))
-  const sourceRows = paged.rows ?? []
+  const sourceRows = useMemo(
+    () => (paged.rows ?? []).map((machine) => localOverrides[machine.id] ?? machine),
+    [paged.rows, localOverrides],
+  )
 
   const filteredRows = sourceRows
     .filter((machine) => {
@@ -46,6 +72,53 @@ export function MachinesView({ rows, token, onEnroll, onNavigate, query }: Machi
   const totalCount = sourceRows.length
   const onlineCount = sourceRows.filter((m) => m.online).length
   const offlineCount = totalCount - onlineCount
+
+  useEffect(() => {
+    if (!selectedMachine) {
+      setTagsDraft('')
+      setDescriptionDraft('')
+      return
+    }
+    setTagsDraft((selectedMachine.tags ?? []).join(', '))
+    setDescriptionDraft(selectedMachine.description ?? '')
+  }, [selectedMachine?.id, selectedMachine?.tags?.join('|'), selectedMachine?.description])
+
+  const parsedTags = useMemo(() => parseTagsInput(tagsDraft), [tagsDraft])
+  const trimmedDescription = descriptionDraft.trim()
+  const metadataDirty = Boolean(
+    selectedMachine
+    && (parsedTags.join('\u0000') !== (selectedMachine.tags ?? []).join('\u0000')
+      || trimmedDescription !== (selectedMachine.description ?? '').trim()),
+  )
+  const metadataInvalid = parsedTags.length > 12
+    || parsedTags.some((tag) => tag.length > 32)
+    || trimmedDescription.length > 512
+
+  const togglePresetTag = (preset: string) => {
+    const exists = parsedTags.some((tag) => tag.toLocaleLowerCase() === preset.toLocaleLowerCase())
+    const next = exists
+      ? parsedTags.filter((tag) => tag.toLocaleLowerCase() !== preset.toLocaleLowerCase())
+      : [...parsedTags, preset]
+    setTagsDraft(next.join(', '))
+  }
+
+  const handleSaveMetadata = async () => {
+    if (!selectedMachine || savingMetadata || metadataInvalid) return
+    setSavingMetadata(true)
+    try {
+      const updated = await updateMachineMetadata(token, selectedMachine.id, {
+        tags: parsedTags,
+        description: trimmedDescription,
+      })
+      setLocalOverrides((prev) => ({ ...prev, [updated.id]: updated }))
+      onMachineUpdated?.(updated)
+      notify(`已保存「${updated.name}」的 AI 语义名片`, 'success')
+    } catch (error) {
+      notify(error instanceof Error ? error.message : '保存机器标签与备注失败', 'error')
+    } finally {
+      setSavingMetadata(false)
+    }
+  }
 
   return (
     <div className="workspace view-enter">
@@ -127,13 +200,23 @@ export function MachinesView({ rows, token, onEnroll, onNavigate, query }: Machi
                             aria-current={isSelected ? 'true' : undefined}
                             onClick={() => setSelectedId(machine.id)}
                           >
-                            <div>
+                            <div title={machine.description || undefined}>
                               <strong style={{ color: 'var(--text-primary)', fontSize: '12.5px', display: 'block' }}>
                                 {machine.name}
                               </strong>
                               <span className="font-mono" style={{ fontSize: '10.5px', color: 'var(--text-tertiary)' }}>
                                 {machine.version || '—'}
                               </span>
+                              {machine.tags.length > 0 && (
+                                <div className="machine-tag-row">
+                                  {machine.tags.slice(0, 3).map((tag) => (
+                                    <span key={tag} className="tag-badge semantic">{tag}</span>
+                                  ))}
+                                  {machine.tags.length > 3 && (
+                                    <span className="tag-badge">+{machine.tags.length - 3}</span>
+                                  )}
+                                </div>
+                              )}
                             </div>
                           </button>
                         </td>
@@ -244,6 +327,74 @@ export function MachinesView({ rows, token, onEnroll, onNavigate, query }: Machi
                   <SettingsIcon size={12} />
                   <span>运行时参数</span>
                 </button>
+              </div>
+
+              {/* AI Semantic Card (Tags & Purpose Notes) */}
+              <div className="semantic-card" aria-label="AI 语义名片">
+                <div className="semantic-card-head">
+                  <span className="semantic-card-title">AI 语义名片</span>
+                  <span className="tag-badge semantic">MCP 选机可检索</span>
+                </div>
+
+                <div className="semantic-preset-row" aria-label="快捷角色标签">
+                  {PRESET_TAGS.map((preset) => {
+                    const active = parsedTags.some((tag) => tag.toLocaleLowerCase() === preset.toLocaleLowerCase())
+                    return (
+                      <button
+                        key={preset}
+                        type="button"
+                        className={`semantic-preset-pill ${active ? 'active' : ''}`}
+                        onClick={() => togglePresetTag(preset)}
+                      >
+                        {active ? `✓ ${preset}` : `+ ${preset}`}
+                      </button>
+                    )
+                  })}
+                </div>
+
+                <div className="form-field" style={{ gap: 4 }}>
+                  <label htmlFor="machine-tags-input" className="kv-label">语义标签（逗号或空格分隔）</label>
+                  <input
+                    id="machine-tags-input"
+                    aria-label="机器语义标签"
+                    className="form-input"
+                    style={{ fontSize: '12px', padding: '6px 10px', minHeight: 32 }}
+                    placeholder="如：个人电脑, 主力开发机, GPU"
+                    value={tagsDraft}
+                    onChange={(event) => setTagsDraft(event.target.value)}
+                  />
+                </div>
+
+                <div className="form-field" style={{ gap: 4 }}>
+                  <label htmlFor="machine-desc-input" className="kv-label">用途备注（帮助 AI 自动识别目标机与常用路径）</label>
+                  <textarea
+                    id="machine-desc-input"
+                    aria-label="机器用途备注"
+                    className="form-textarea"
+                    rows={2}
+                    style={{ fontSize: '12px', padding: '6px 10px', resize: 'vertical', minHeight: 52 }}
+                    placeholder="例：主力 Windows 开发机，桌面存放常用报表，装有 Java 25 与 Docker"
+                    value={descriptionDraft}
+                    onChange={(event) => setDescriptionDraft(event.target.value)}
+                  />
+                </div>
+
+                <div className="semantic-card-footer">
+                  <span
+                    className="pane-subtitle tabular"
+                    style={{ color: metadataInvalid ? 'var(--accent-rose)' : undefined }}
+                  >
+                    {parsedTags.length}/12 标签 · {trimmedDescription.length}/512 字
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-xs"
+                    disabled={!metadataDirty || metadataInvalid || savingMetadata}
+                    onClick={() => void handleSaveMetadata()}
+                  >
+                    {savingMetadata ? '保存中…' : '保存语义名片'}
+                  </button>
+                </div>
               </div>
 
               {/* Identity */}

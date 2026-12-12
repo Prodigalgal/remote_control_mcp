@@ -1,17 +1,21 @@
 {
-  "surface_version": "v1",
+  "surface_version": "v2",
   "tools": [
     "machines",
+    "files_read",
+    "files_write",
     "command",
-    "desktop",
+    "desktop_observe",
+    "desktop_act",
     "browser",
     "artifact",
-    "files",
     "file_card",
     "task_read",
     "task_cancel"
   ],
   "must_not_register": [
+    "files",
+    "desktop",
     "project",
     "machines_list",
     "machine_info",

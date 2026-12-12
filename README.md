@@ -110,44 +110,45 @@ Authorization: Bearer <Console 生成的 RCM 连接凭证>
 
 这是认证头示意，客户端配置格式按各自文档填写。OAuth 与直接 Bearer 使用同一份机器/工具授权。
 
-## MCP 工具
+## MCP 工具（v2 扁平只读/写入分离面）
 
-| 工具 | 用途 |
-| --- | --- |
-| `machines` | 分页列出已授权机器，按名称/主机名/ID 搜索，读取能力、版本和已知用户路径。 |
-| `command` | 执行命令，回传日志、退出码和宿主机提供的进度。 |
-| `desktop` | 截图、窗口与桌面交互。 |
-| `browser` | 页面观察、导航、交互与截图。 |
-| `files` | 原生目录浏览、搜索、属性、文本读写、目录创建、复制/移动/删除、ZIP 压缩/解压。 |
-| `artifact` | 上传/取回完整文件，读取已有传输或制品，获取有效下载链接。 |
-| `file_card` | 用已有制品展示紧凑文件卡片，可在支持的宿主中主动添加到 ChatGPT。 |
-| `task_read` | 继续观察原任务，读取状态、日志、文件结果与截图。 |
-| `task_cancel` | 请求取消原任务。 |
+Center 会按当前连接凭证的实际权限与 Scope 动态裁剪 `tools/list`，AI 模型只会看到该凭证真实可用的工具，并附带准确的只读/变更注解（`readOnlyHint` / `destructiveHint`）：
 
-执行类工具都创建持久任务。`wait_ms=0` 立即返回任务句柄；正数有界等待，任务完成时直接返回结果，等待到期仍可继续 `task_read(task_id)`。新调用创建新任务，同一次调用的网络重试应复用 `idempotency_key`，防止再次执行。
+| 工具 | 性质 | 用途 |
+| --- | --- | --- |
+| `machines` | 只读 | 分页列出已授权机器，按名称/标签/备注/主机名/OS/ID 搜索，返回 `tags`、`description`、`allowed_tools` 和 `env_hint`。 |
+| `files_read` | 只读 | 原生只读文件系统检查：根目录、目录浏览、glob 搜索、属性、分页文本读取。 |
+| `files_write` | 变更 | 原生文件系统写入：文本编辑、新建目录、复制/移动/删除、ZIP 压缩/解压。 |
+| `command` | 变更 | 执行宿主机 Shell 命令（Windows PowerShell / Linux sh），回传日志、退出码与进度。 |
+| `desktop_observe` | 只读 | 只读桌面观察：全屏/区域截图、显示器列表、窗口列表、读取剪贴板。 |
+| `desktop_act` | 变更 | 桌面交互：启动应用、鼠标点击/拖拽、快捷键、输入文本、聚焦窗口、写入剪贴板。 |
+| `browser` | 变更 | 顶层扁平参数浏览器操作：导航、DOM 观察、点击/输入/选择/按键、等待、提取、下载与截图。 |
+| `artifact` | 变更/只读 | 上传/取回完整二进制或大文件，读取已有传输或制品，获取有效下载链接。 |
+| `file_card` | 只读 | 用已有制品展示紧凑文件卡片，可在支持 MCP Apps 的宿主中交互呈现。 |
+| `task_read` | 只读 | 继续观察原任务，读取状态、日志、文件结果与截图。 |
+| `task_cancel` | 变更 | 请求取消原任务。 |
 
-日志默认读取 16 KiB，长日志可用 `task_read(tail_bytes=8192)` 查看尾部。只观察状态时传 `change_seq` 与 `wait_ms`，默认不重复附带旧输出；`include_output=true` 读取日志/文件结果，`include_artifact=true` 获取截图。浏览器可通过 `request.include_snapshot=true` 在操作后一起观察页面。
+执行类工具都创建持久任务。在线机器默认短等 `wait_ms=5000`（短任务一次往返直接返回结果，超时自动转异步且不取消任务）；离线机器默认 `wait_ms=0` 立即入队。显式 `wait_ms=0` 始终立即返回任务句柄，后续继续调用 `task_read(task_id)`。新调用创建新任务，同一次调用的网络重试应复用 `idempotency_key`，防止再次执行。
+
+日志默认读取 16 KiB，长日志可用 `task_read(tail_bytes=8192)` 查看尾部。只观察状态时传 `change_seq` 与 `wait_ms`，默认不重复附带旧输出；`include_output=true` 读取日志/文件结果，`include_artifact=true` 获取截图。浏览器可通过顶层 `include_snapshot=true` 在操作后一起观察页面。
 
 命令日志的原始字节保留，回显 `output.text` 始终使用 UTF-8。默认 `source_encoding: "auto"` 识别 BOM、UTF-8 和常见中文输出；无 BOM、歧义字节或其他字符集可在 `command` 的首次回显、后续 `task_read` 或 Console 的源编码选项中明确指定，例如 `GBK`、`UTF-16LE`、`windows-1252`。指定编码只改变本次读取，不改变命令或宿主机设置；继续读取时沿用同一源编码。Center Native 构建包含 JDK 支持的字符集；自动识别无法保证区分所有编码，也不能可靠分辨同一流中任意混杂的多种编码。
 
 `limit` 约束转换后 UTF-8 文本的大小；不足一个字符时最多返回一个完整字符。`cursor`、`next_cursor`、`tail_bytes` 和任务的 `output_bytes` 均指原始字节位置，转码不会重置游标。实时回传的末尾不完整字符会等待剩余字节；任务结束后仍无效的字节显示替代字符并带 `decoding_error: true`，可指定正确源编码重新读取原始数据，无须再次执行命令。
 
-文件浏览请求示例（`machine_id` 使用 `machines` 返回的真实 ID）：
+文件浏览请求示例（`files_read`，`machine_id` 使用 `machines` 返回的真实 ID）：
 
 ```json
 {
   "machine_id": "machine-...",
-  "request": {
-    "operation": "search",
-    "path": "C:\\Users\\your-user\\Desktop",
-    "pattern": "*.xlsx",
-    "limit": 25
-  },
-  "wait_ms": 3000
+  "operation": "search",
+  "path": "C:\\Users\\your-user\\Desktop",
+  "pattern": "*.xlsx",
+  "limit": 25
 }
 ```
 
-`files(list/search)` 的下一页使用 `request.offset=result.next_offset`；文本下一页使用 `request.offset=result.next_cursor`。`task_read` 观察已有任务，不代替文件内容分页。目录页最多 100 项，搜索默认深度 8、最多扫描 10,000 项；文本写入最多 64 KiB UTF-8 内容，支持 UTF-8、GB18030、UTF-16LE/BE、BOM 与写前 SHA-256 版本检查。
+`files_read(list/search)` 的下一页使用 `offset=result.next_offset`；文本下一页使用 `offset=result.next_cursor`。`task_read` 观察已有任务，不代替文件内容分页。目录页最多 100 项，搜索默认深度 8、最多扫描 10,000 项；文本写入最多 64 KiB UTF-8 内容，支持 UTF-8、GB18030、UTF-16LE/BE、BOM 与写前 SHA-256 版本检查。
 
 复制、压缩和解压默认最多处理 256 MiB，可显式调整到 4 GiB，操作最多 300 秒。默认不覆盖文件、不递归删除，树操作不跟随目录链接；解压到新目录，并检查路径、条目数和压缩包完整性。出现 `outcome_unknown=true` 时先核对目标状态，再决定是否重新提交。
 

@@ -68,8 +68,8 @@ class McpOutputEncodingTest {
         assertEquals(1, fixture.tasks.totalCount());
         assertTrue(Boolean.TRUE.equals(read(fixture, Map.of("task_id", fixture.task.id(),
                 "source_encoding", "bogus-charset", "wait_ms", 20000)).isError()));
-        assertFalse(McpJsonDefaults.getSchemaValidator().validate(McpConfiguration.taskReadModelSchema(),
-                Map.of("task_id", fixture.task.id(), "include_output", false, "source_encoding", "GBK")).valid());
+        assertTrue(Boolean.TRUE.equals(read(fixture, Map.of("task_id", fixture.task.id(),
+                "include_output", false, "source_encoding", "GBK")).isError()));
     }
 
     private static Map<?, ?> output(McpSchema.CallToolResult result) {
