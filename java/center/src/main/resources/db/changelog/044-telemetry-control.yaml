@@ -16,23 +16,3 @@ databaseChangeLog:
                   type: integer
                   constraints:
                     nullable: true
-        - createTable:
-            tableName: rcm_center_setting
-            columns:
-              - column:
-                  name: setting_key
-                  type: varchar(128)
-                  constraints:
-                    primaryKey: true
-                    nullable: false
-              - column:
-                  name: setting_value
-                  type: text
-                  constraints:
-                    nullable: false
-              - column:
-                  name: updated_at
-                  type: timestamp with time zone
-                  defaultValueComputed: CURRENT_TIMESTAMP
-                  constraints:
-                    nullable: false
