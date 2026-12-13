@@ -271,8 +271,7 @@ public final class AgentRegistry {
         } else if (!metadataChanged) {
             var telemetryJson = new String(JsonCodec.write(incomingTelemetry), StandardCharsets.UTF_8);
             jdbc.update("""
-                    UPDATE rcm_agent
-                       SET last_seen_at = CURRENT_TIMESTAMP,
+                    UPDATE rcm_agent SET last_seen_at = CURRENT_TIMESTAMP,
                            telemetry_json = CAST(? AS jsonb),
                            updated_at = CURRENT_TIMESTAMP
                      WHERE agent_id = ?
@@ -281,8 +280,7 @@ public final class AgentRegistry {
             var capabilities = new String(JsonCodec.write(incomingMetadata.capabilities()), StandardCharsets.UTF_8);
             var runtime = new String(JsonCodec.write(incomingMetadata.runtime()), StandardCharsets.UTF_8);
             jdbc.update("""
-                    UPDATE rcm_agent
-                       SET last_seen_at = CURRENT_TIMESTAMP,
+                    UPDATE rcm_agent SET last_seen_at = CURRENT_TIMESTAMP,
                            hostname = ?, os = ?, arch = ?, version = ?,
                            default_cwd = ?, capabilities = CAST(? AS jsonb),
                            runtime_descriptor = CAST(? AS jsonb),
@@ -295,8 +293,7 @@ public final class AgentRegistry {
             var runtime = new String(JsonCodec.write(incomingMetadata.runtime()), StandardCharsets.UTF_8);
             var telemetryJson = new String(JsonCodec.write(incomingTelemetry), StandardCharsets.UTF_8);
             jdbc.update("""
-                    UPDATE rcm_agent
-                       SET last_seen_at = CURRENT_TIMESTAMP,
+                    UPDATE rcm_agent SET last_seen_at = CURRENT_TIMESTAMP,
                            hostname = ?, os = ?, arch = ?, version = ?,
                            default_cwd = ?, capabilities = CAST(? AS jsonb),
                            runtime_descriptor = CAST(? AS jsonb),
@@ -363,7 +360,7 @@ public final class AgentRegistry {
             boolean telemetryUpdated) {
     }
 
-    private record HeartbeatRow(
+    record HeartbeatRow(
             String tokenHash,
             String name,
             String hostId,
