@@ -85,3 +85,5 @@ databaseChangeLog:
       file: db/changelog/043-telemetry-and-multi-replica.yaml
   - include:
       file: db/changelog/044-telemetry-control.yaml
+  - include:
+      file: db/changelog/045-telemetry-history.yaml

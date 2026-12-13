@@ -13,6 +13,7 @@ import { StatusBadge } from './StatusBadge'
 import { CopyButton } from './CopyButton'
 import { EmptyState } from './EmptyState'
 import { TelemetryCard } from './TelemetryMeters'
+import { TelemetryTrendChart } from './TelemetryTrendChart'
 import { TaskInspectorPanel, summarizeTaskCommand } from './TaskDetailModal'
 import { useToast } from './ToastProvider'
 import { FilesView } from '../views/FilesView'
@@ -524,6 +525,14 @@ export function MachineWorkbenchModal({
             online={machine.online}
             telemetryEnabled={machine.telemetryEnabled}
             onConfigureTelemetry={() => setTab('runtime')}
+          />
+
+          {/* 24h Downsampled Telemetry Trend Sparkline */}
+          <TelemetryTrendChart
+            machineId={machine.id}
+            token={token}
+            liveTelemetry={machine.telemetry}
+            telemetryEnabled={machine.telemetryEnabled}
           />
 
           {/* Balanced 2-Column Identity & Runtime Quotas */}

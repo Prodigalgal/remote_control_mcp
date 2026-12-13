@@ -87,6 +87,48 @@ async function setup(page) {
         telemetry_interval_seconds: 30,
       })
     }
+    const telemetryHistoryMatch = path.match(/^\/api\/v1\/admin\/machines\/([^/]+)\/telemetry\/history$/)
+    if (telemetryHistoryMatch && request.method() === 'GET') {
+      const targetId = decodeURIComponent(telemetryHistoryMatch[1])
+      const hoursParam = Number(url.searchParams.get('hours') ?? 24)
+      return json({
+        machine_id: targetId,
+        hours: hoursParam,
+        bucket_seconds: 300,
+        points: [
+          {
+            bucket_at: '2026-10-06T04:50:00Z',
+            sampled_at: '2026-10-06T04:50:12Z',
+            cpu_percent: 18.2,
+            memory_used_bytes: 3.8 * 1024 * 1024 * 1024,
+            memory_total_bytes: 16 * 1024 * 1024 * 1024,
+            agent_rss_bytes: 22 * 1024 * 1024,
+            agent_heap_used_bytes: 5 * 1024 * 1024,
+            agent_threads: 8,
+            host_load_1m: 0.35,
+            poll_rtt_ms: 92,
+            gc_count: 2,
+            gc_time_ms: 4,
+            wake_transport: 'websocket',
+          },
+          {
+            bucket_at: '2026-10-06T04:55:00Z',
+            sampled_at: '2026-10-06T04:55:12Z',
+            cpu_percent: 23.4,
+            memory_used_bytes: 4 * 1024 * 1024 * 1024,
+            memory_total_bytes: 16 * 1024 * 1024 * 1024,
+            agent_rss_bytes: 24 * 1024 * 1024,
+            agent_heap_used_bytes: 6 * 1024 * 1024,
+            agent_threads: 8,
+            host_load_1m: 0.42,
+            poll_rtt_ms: 108,
+            gc_count: 4,
+            gc_time_ms: 9,
+            wake_transport: 'websocket',
+          },
+        ],
+      })
+    }
     if (path === '/api/v1/admin/telemetry/settings') {
       if (request.method() === 'PUT') {
         const body = request.postDataJSON()
@@ -307,6 +349,12 @@ test('machine workbench modal switches overview, files, tasks, and runtime tabs 
   await expect(dialog).toBeVisible()
   await expect(dialog.getByLabel('实时资源水位')).toContainText('23.4%')
   await expect(dialog.getByLabel('Agent 进程诊断遥测')).toContainText('24.0 MB')
+  await expect(dialog.getByLabel('遥测趋势图表')).toBeVisible()
+  await expect(dialog.getByLabel('遥测趋势图表')).toContainText('2 历史点')
+  await dialog.getByLabel('趋势指标切换').getByRole('tab', { name: 'Poll RTT' }).click()
+  await expect(dialog.getByLabel('遥测趋势图表')).toContainText('108 ms')
+  await dialog.getByLabel('趋势指标切换').getByRole('tab', { name: 'GC 停顿' }).click()
+  await expect(dialog.getByLabel('遥测趋势图表')).toContainText('5 ms')
   await expect(dialog.getByLabel('AI 语义名片')).toBeVisible()
   await expect(dialog.getByLabel('机器语义标签')).toHaveValue('主力开发机')
   await expect(dialog.getByLabel('机器用途备注')).toHaveValue('默认测试开发节点')

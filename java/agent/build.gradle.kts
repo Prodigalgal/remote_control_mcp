@@ -36,8 +36,8 @@ graalvmNative {
             // changes (operators can still override with explicit -Xmx flags).
             buildArgs.add("-Os")
             buildArgs.add("-R:MinHeapSize=8m")
-            buildArgs.add("-R:MaxHeapSize=96m")
-            buildArgs.add("-R:MaxNewSize=16m")
+            buildArgs.add("-R:MaxHeapSize=64m")
+            buildArgs.add("-R:MaxNewSize=12m")
             buildArgs.add("--enable-native-access=ALL-UNNAMED")
         }
     }

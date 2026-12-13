@@ -1,0 +1,34 @@
+databaseChangeLog:
+  - changeSet:
+      id: 045-telemetry-history
+      author: remote-control-mcp
+      changes:
+        - sql:
+            splitStatements: false
+            sql: |
+              CREATE TABLE IF NOT EXISTS rcm_agent_telemetry_history (
+                agent_id VARCHAR(180) NOT NULL REFERENCES rcm_agent(agent_id) ON DELETE CASCADE,
+                bucket_at TIMESTAMPTZ NOT NULL,
+                sampled_at TIMESTAMPTZ NOT NULL,
+                cpu_percent DOUBLE PRECISION,
+                memory_used_bytes BIGINT,
+                memory_total_bytes BIGINT,
+                agent_rss_bytes BIGINT,
+                agent_heap_used_bytes BIGINT,
+                agent_cpu_percent DOUBLE PRECISION,
+                agent_threads INTEGER,
+                host_load_1m DOUBLE PRECISION,
+                poll_rtt_ms INTEGER,
+                gc_count BIGINT,
+                gc_time_ms BIGINT,
+                wake_transport VARCHAR(32),
+                PRIMARY KEY (agent_id, bucket_at)
+              );
+              CREATE INDEX IF NOT EXISTS idx_rcm_agent_telemetry_history_bucket
+                ON rcm_agent_telemetry_history(bucket_at);
+      rollback:
+        - sql:
+            splitStatements: false
+            sql: |
+              DROP INDEX IF EXISTS idx_rcm_agent_telemetry_history_bucket;
+              DROP TABLE IF EXISTS rcm_agent_telemetry_history;

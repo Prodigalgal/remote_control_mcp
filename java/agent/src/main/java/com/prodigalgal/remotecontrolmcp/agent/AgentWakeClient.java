@@ -48,13 +48,19 @@ final class AgentWakeClient implements AutoCloseable {
     }
 
     static AgentWakeClient startIfEnabled(AgentConfig config, AgentIdentity identity, Runnable wake) {
+        return startIfEnabled(config, identity, wake, null);
+    }
+
+    static AgentWakeClient startIfEnabled(AgentConfig config, AgentIdentity identity, Runnable wake,
+                                          HttpClient sharedHttp) {
         var mode = RuntimeEnvironment.getOrDefault("REMOTE_CONTROL_MCP_AGENT_WAKE_TRANSPORT", "websocket")
                 .trim().toLowerCase(Locale.ROOT);
         if (!"websocket".equals(mode) && !"ws".equals(mode)) {
             return null;
         }
-        var client = new AgentWakeClient(config, identity, wake,
-                HttpClient.newBuilder().connectTimeout(CONNECT_TIMEOUT).build());
+        var http = sharedHttp != null ? sharedHttp
+                : HttpClient.newBuilder().connectTimeout(CONNECT_TIMEOUT).build();
+        var client = new AgentWakeClient(config, identity, wake, http);
         client.start();
         return client;
     }

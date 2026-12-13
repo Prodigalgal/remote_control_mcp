@@ -84,6 +84,8 @@ import org.springframework.aot.hint.annotation.RegisterReflectionForBinding;
         McpSchema.PaginatedResult.class,
         ArtifactRequest.class, ArtifactResponse.class, AgentMetadata.class, AgentRuntimeDescriptor.class,
         AgentTelemetry.class, com.prodigalgal.remotecontrolmcp.protocol.AgentUserContext.class,
+        AgentTelemetryHistoryService.TelemetryHistoryPoint.class,
+        AgentTelemetryHistoryService.TelemetryHistoryResponse.class,
         AdminController.UpdateTelemetrySettingsRequest.class,
         com.prodigalgal.remotecontrolmcp.protocol.ExecutionContract.class,
         com.prodigalgal.remotecontrolmcp.protocol.ExecutionContract.Budget.class,

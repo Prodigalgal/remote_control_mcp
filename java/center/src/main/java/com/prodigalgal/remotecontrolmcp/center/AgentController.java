@@ -49,12 +49,14 @@ public final class AgentController {
     private final CenterAsyncExecutor async;
     private final AgentWakeRegistry wakes;
     private final ArtifactTransferService transfers;
+    private final AgentTelemetryHistoryService telemetryHistory;
 
     @Autowired
     public AgentController(AgentRegistry registry, TaskService tasks, UpgradeService upgrades,
                            AgentConfigurationService configurations, CenterAsyncExecutor async,
                            ArtifactTransferService transfers,
-                           org.springframework.beans.factory.ObjectProvider<AgentWakeRegistry> wakeProvider) {
+                           org.springframework.beans.factory.ObjectProvider<AgentWakeRegistry> wakeProvider,
+                           org.springframework.beans.factory.ObjectProvider<AgentTelemetryHistoryService> telemetryHistoryProvider) {
         this.registry = registry;
         this.tasks = tasks;
         this.upgrades = upgrades;
@@ -62,12 +64,21 @@ public final class AgentController {
         this.async = async;
         this.transfers = transfers;
         this.wakes = wakeProvider == null ? null : wakeProvider.getIfAvailable();
+        this.telemetryHistory = telemetryHistoryProvider == null ? null : telemetryHistoryProvider.getIfAvailable();
+    }
+
+    /** Compatibility constructor used by focused tests without telemetry history. */
+    AgentController(AgentRegistry registry, TaskService tasks, UpgradeService upgrades,
+                    AgentConfigurationService configurations, CenterAsyncExecutor async,
+                    ArtifactTransferService transfers,
+                    org.springframework.beans.factory.ObjectProvider<AgentWakeRegistry> wakeProvider) {
+        this(registry, tasks, upgrades, configurations, async, transfers, wakeProvider, null);
     }
 
     /** Construction overload used by focused controller tests. */
     AgentController(AgentRegistry registry, TaskService tasks, UpgradeService upgrades,
                     AgentConfigurationService configurations, CenterAsyncExecutor async) {
-        this(registry, tasks, upgrades, configurations, async, null, null);
+        this(registry, tasks, upgrades, configurations, async, null, null, null);
     }
 
     @PostMapping("/register")
@@ -104,11 +115,10 @@ public final class AgentController {
             if (request == null) throw new IllegalArgumentException("poll request is required");
             var supportsTelemetryV2 = TransportNegotiation.TELEMETRY_V2_VERSION.equals(
                     telemetryV2Header == null ? "" : telemetryV2Header.trim());
-            var telemetryEnabled = configurations == null || configurations.effectiveTelemetryEnabled(machineId);
-            var pollRequest = telemetryEnabled ? request : request.withoutTelemetry();
             var normalizedWait = normalizeLongPoll(waitMs);
-            var response = pollUntilChange(machineId, bearerValue(authorization), pollRequest, normalizedWait, supportsTelemetryV2);
-            var effectiveAfterPoll = configurations == null || configurations.effectiveTelemetryEnabled(machineId);
+            var pollResult = pollUntilChange(machineId, bearerValue(authorization), request, normalizedWait, supportsTelemetryV2);
+            var response = pollResult.response();
+            var effectiveAfterPoll = pollResult.telemetryEnabled();
             var selectedTransport = TransportNegotiation.select(transportCapabilities, preferredTransport,
                     java.util.Set.of(TransportNegotiation.HTTPS));
             if (normalizedWait > 0 && wakes != null) {
@@ -129,8 +139,8 @@ public final class AgentController {
         });
     }
 
-    private PollResponse pollUntilChange(String machineId, String token, PollRequest request, long waitMs,
-                                         boolean supportsTelemetryV2)
+    private PollResultWithTelemetry pollUntilChange(String machineId, String token, PollRequest request, long waitMs,
+                                                    boolean supportsTelemetryV2)
             throws Exception {
         if (waitMs <= 0 || wakes == null) {
             return pollOnce(machineId, token, request, supportsTelemetryV2);
@@ -142,8 +152,8 @@ public final class AgentController {
             // immediately instead of losing the wake-up race.
             var observed = wakes.version(machineId);
             try {
-                var response = pollOnce(machineId, token, request, supportsTelemetryV2);
-                if (hasWork(response) || needsCapacityRefresh(machineId, request)) return response;
+                var result = pollOnce(machineId, token, request, supportsTelemetryV2);
+                if (hasWork(result.response()) || needsCapacityRefresh(machineId, request)) return result;
                 var remaining = deadline - System.nanoTime();
                 if (remaining <= 0) {
                     // A missed wake must not make the deadline return the
@@ -166,23 +176,54 @@ public final class AgentController {
         }
     }
 
-    private PollResponse pollOnce(String machineId, String token, PollRequest request, boolean supportsTelemetryV2) {
-        registry.poll(machineId, token, request);
-        var config = configurations.current(machineId);
+    private PollResultWithTelemetry pollOnce(String machineId, String token, PollRequest request, boolean supportsTelemetryV2) {
+        var globalTelemetry = configurations == null || configurations.globalTelemetryEnabled();
+        var telemetryAllowed = globalTelemetry;
+        com.prodigalgal.remotecontrolmcp.protocol.AgentConfigUpdate preloadedConfig = null;
+        if (!registry.isPersistent() && configurations != null) {
+            preloadedConfig = configurations.current(machineId);
+            telemetryAllowed = globalTelemetry && (preloadedConfig == null || preloadedConfig.effectiveTelemetryEnabled());
+        }
+        var heartbeat = registry.pollHeartbeat(machineId, token, request, telemetryAllowed);
+        var config = heartbeat.configLoaded() ? heartbeat.currentConfig() : preloadedConfig;
+        var effectiveTelemetry = heartbeat.configLoaded()
+                ? heartbeat.effectiveTelemetryEnabled()
+                : telemetryAllowed;
+        if (heartbeat.telemetryUpdated() && telemetryHistory != null && request.telemetry() != null) {
+            telemetryHistory.record(machineId, request.telemetry());
+        }
         if (config != null && config.generation() <= request.configGeneration()) config = null;
         if (config != null && !supportsTelemetryV2) config = config.withoutTelemetryConfig();
-        // Fetch cancellation requests without claiming a new task. This keeps
-        // upgrade offers ahead of queued work and guarantees a remote cancel
-        // is observable even when the Agent has no free execution slot.
-        var cancellations = tasks.poll(machineId, new PollRequest(request.runningTaskIds(), 0,
-                request.availableCapabilities(), request.metadata(), request.configGeneration()));
-        if (!cancellations.cancelTaskIds().isEmpty()) {
-            return new PollResponse(cancellations.task(), cancellations.cancelTaskIds(), cancellations.upgrade(), config);
+        // Only run the separate cancel-before-upgrade pass when the Agent
+        // reports running tasks or an upgrade campaign is actively running.
+        // Idle polls with no running upgrade skip both the duplicate task
+        // transaction and the upgrade machine lookup.
+        var checkCancelOrUpgrade = !request.runningTaskIds().isEmpty()
+                || (upgrades != null && upgrades.hasRunningCampaign());
+        if (checkCancelOrUpgrade) {
+            var cancellations = tasks.poll(machineId, new PollRequest(request.runningTaskIds(), 0,
+                    request.availableCapabilities(), request.metadata(), request.configGeneration()));
+            if (!cancellations.cancelTaskIds().isEmpty()) {
+                return new PollResultWithTelemetry(
+                        new PollResponse(cancellations.task(), cancellations.cancelTaskIds(), cancellations.upgrade(), config),
+                        effectiveTelemetry);
+            }
+            if (upgrades != null) {
+                var upgrade = upgrades.offer(machineId, request);
+                if (upgrade != null) {
+                    return new PollResultWithTelemetry(
+                            new PollResponse(null, java.util.List.of(), upgrade, config),
+                            effectiveTelemetry);
+                }
+            }
         }
-        var upgrade = upgrades.offer(machineId, request);
-        if (upgrade != null) return new PollResponse(null, java.util.List.of(), upgrade, config);
         var response = tasks.poll(machineId, request);
-        return new PollResponse(response.task(), response.cancelTaskIds(), response.upgrade(), config);
+        return new PollResultWithTelemetry(
+                new PollResponse(response.task(), response.cancelTaskIds(), response.upgrade(), config),
+                effectiveTelemetry);
+    }
+
+    private record PollResultWithTelemetry(PollResponse response, boolean telemetryEnabled) {
     }
 
     private boolean needsCapacityRefresh(String machineId, PollRequest request) {

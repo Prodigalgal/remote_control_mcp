@@ -42,6 +42,30 @@ export type AgentTelemetry = {
   gcTimeMs?: number
 }
 
+export type TelemetryHistoryPoint = {
+  bucketAt: string
+  sampledAt: string
+  cpuPercent?: number
+  memoryUsedBytes?: number
+  memoryTotalBytes?: number
+  agentRssBytes?: number
+  agentHeapUsedBytes?: number
+  agentCpuPercent?: number
+  agentThreads?: number
+  hostLoad1m?: number
+  pollRttMs?: number
+  gcCount?: number
+  gcTimeMs?: number
+  wakeTransport?: string
+}
+
+export type TelemetryHistoryResponse = {
+  machineId: string
+  hours: number
+  bucketSeconds: number
+  points: TelemetryHistoryPoint[]
+}
+
 export type AgentRuntimeDescriptor = {
   schemaVersion: number
   configGeneration: number
@@ -536,6 +560,49 @@ export async function updateTelemetrySettings(token: string, enabled: boolean): 
     body: JSON.stringify({ enabled }),
   })
   return { enabled: body.enabled === undefined ? enabled : Boolean(body.enabled) }
+}
+
+export async function getMachineTelemetryHistory(
+  token: string,
+  machineId: string,
+  hours = 24,
+): Promise<TelemetryHistoryResponse> {
+  const safeHours = Math.max(1, Math.min(48, Math.round(hours)))
+  const body = await request<Record<string, unknown>>(
+    `/api/v1/admin/machines/${encodeURIComponent(machineId)}/telemetry/history?hours=${safeHours}`,
+    token,
+  )
+  const readNum = (raw: unknown): number | undefined => {
+    if (raw === null || raw === undefined || raw === '') return undefined
+    const parsed = Number(raw)
+    return Number.isFinite(parsed) ? parsed : undefined
+  }
+  const rawPoints = Array.isArray(body.points) ? body.points : []
+  const points: TelemetryHistoryPoint[] = rawPoints
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+    .map((item) => ({
+      bucketAt: String(item.bucket_at ?? ''),
+      sampledAt: String(item.sampled_at ?? item.bucket_at ?? ''),
+      cpuPercent: readNum(item.cpu_percent),
+      memoryUsedBytes: readNum(item.memory_used_bytes),
+      memoryTotalBytes: readNum(item.memory_total_bytes),
+      agentRssBytes: readNum(item.agent_rss_bytes),
+      agentHeapUsedBytes: readNum(item.agent_heap_used_bytes),
+      agentCpuPercent: readNum(item.agent_cpu_percent),
+      agentThreads: readNum(item.agent_threads),
+      hostLoad1m: readNum(item.host_load_1m),
+      pollRttMs: readNum(item.poll_rtt_ms),
+      gcCount: readNum(item.gc_count),
+      gcTimeMs: readNum(item.gc_time_ms),
+      wakeTransport: typeof item.wake_transport === 'string' ? item.wake_transport : undefined,
+    }))
+    .filter((point) => Boolean(point.bucketAt))
+  return {
+    machineId: String(body.machine_id ?? machineId),
+    hours: Number(body.hours ?? safeHours),
+    bucketSeconds: Number(body.bucket_seconds ?? 300),
+    points,
+  }
 }
 
 export async function listTasks(token: string): Promise<Task[]> {

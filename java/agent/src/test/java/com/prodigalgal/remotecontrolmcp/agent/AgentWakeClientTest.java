@@ -31,6 +31,12 @@ class AgentWakeClientTest {
     }
 
     @Test
+    void transportClientExposesSharedHttpClientForWebSocketReuse() {
+        var transport = new AgentTransportClient(URI.create("https://center.example.test"), 25);
+        org.junit.jupiter.api.Assertions.assertNotNull(transport.sharedHttpClient());
+    }
+
+    @Test
     void wakeSequencesAreStrictlyMonotonic() {
         var last = new AtomicLong();
         org.junit.jupiter.api.Assertions.assertTrue(AgentWakeClient.acceptWakeSequence(last, 4));

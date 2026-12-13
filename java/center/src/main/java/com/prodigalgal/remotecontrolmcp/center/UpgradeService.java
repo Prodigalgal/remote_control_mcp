@@ -447,6 +447,7 @@ public final class UpgradeService {
     /** Return one offer, or null, without holding an HTTP request thread. */
     public UpgradePlan offer(String machineId, PollRequest request) {
         if (!config.enabled() || request == null || request.availableSlots() == null || request.availableSlots() <= 0) return null;
+        if (!hasRunningCampaign()) return null;
         var machine = agents.findMachine(machineId, Instant.now()).orElse(null);
         if (machine == null || !safeForUpgrade(machine, request)) return null;
         if (jdbc != null) {
@@ -729,6 +730,23 @@ public final class UpgradeService {
         memoryLock.lock();
         try {
             return memory.values().stream().anyMatch(value -> RUNNING.equals(value.status) || PAUSED.equals(value.status));
+        } finally {
+            memoryLock.unlock();
+        }
+    }
+
+    /** Fast existence check used on every Agent poll to skip upgrade transactions while idle. */
+    public boolean hasRunningCampaign() {
+        if (!config.enabled()) return false;
+        if (jdbc != null) {
+            var exists = jdbc.queryForObject(
+                    "SELECT EXISTS(SELECT 1 FROM rcm_upgrade_campaign WHERE status = ?)",
+                    Boolean.class, RUNNING);
+            return Boolean.TRUE.equals(exists);
+        }
+        memoryLock.lock();
+        try {
+            return memory.values().stream().anyMatch(value -> RUNNING.equals(value.status));
         } finally {
             memoryLock.unlock();
         }

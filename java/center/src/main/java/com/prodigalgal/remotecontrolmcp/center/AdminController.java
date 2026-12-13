@@ -52,6 +52,7 @@ public final class AdminController {
     private final GeminiOAuthClientService geminiOAuth;
     private final OAuthClientService oauthClients;
     private final McpOAuthService oauth;
+    private final AgentTelemetryHistoryService telemetryHistory;
 
     @org.springframework.beans.factory.annotation.Autowired
     public AdminController(CenterTokenConfig tokens, AgentRegistry agents, TaskService tasks,
@@ -67,7 +68,8 @@ public final class AdminController {
                            ObjectProvider<ReleaseManifestService> manifestProvider,
                            ObjectProvider<GeminiOAuthClientService> geminiOAuthProvider,
                            ObjectProvider<OAuthClientService> oauthClientProvider,
-                           ObjectProvider<McpOAuthService> oauthProvider) {
+                           ObjectProvider<McpOAuthService> oauthProvider,
+                           ObjectProvider<AgentTelemetryHistoryService> telemetryHistoryProvider) {
         this.tokens = tokens;
         this.agents = agents;
         this.tasks = tasks;
@@ -87,6 +89,27 @@ public final class AdminController {
         this.geminiOAuth = geminiOAuthProvider == null ? null : geminiOAuthProvider.getIfAvailable();
         this.oauthClients = oauthClientProvider == null ? null : oauthClientProvider.getIfAvailable();
         this.oauth = oauthProvider == null ? null : oauthProvider.getIfAvailable();
+        this.telemetryHistory = telemetryHistoryProvider == null ? null : telemetryHistoryProvider.getIfAvailable();
+    }
+
+    /** Compatibility constructor used by focused tests without telemetry history. */
+    AdminController(CenterTokenConfig tokens, AgentRegistry agents, TaskService tasks,
+                    McpPrincipalService principals, ExecutionSessionService sessions,
+                    EnrollmentTokenService enrollments, UpgradeService upgrades,
+                    AgentConfigurationService configurations, CenterAsyncExecutor async,
+                    ObjectProvider<AgentWakeRegistry> wakeProvider,
+                    ObjectProvider<TaskChangeRegistry> changeProvider,
+                    ObjectProvider<ReleaseCatalogService> releaseProvider,
+                    ObjectProvider<AuditService> auditProvider,
+                    ObjectProvider<McpQuotaService> quotaProvider,
+                    ObjectProvider<ArtifactTransferService> transferProvider,
+                    ObjectProvider<ReleaseManifestService> manifestProvider,
+                    ObjectProvider<GeminiOAuthClientService> geminiOAuthProvider,
+                    ObjectProvider<OAuthClientService> oauthClientProvider,
+                    ObjectProvider<McpOAuthService> oauthProvider) {
+        this(tokens, agents, tasks, principals, sessions, enrollments, upgrades, configurations, async,
+                wakeProvider, changeProvider, releaseProvider, auditProvider, quotaProvider,
+                transferProvider, manifestProvider, geminiOAuthProvider, oauthClientProvider, oauthProvider, null);
     }
 
     /** Compatibility constructor used by focused tests without generic OAuthClientService. */
@@ -105,7 +128,7 @@ public final class AdminController {
                     ObjectProvider<McpOAuthService> oauthProvider) {
         this(tokens, agents, tasks, principals, sessions, enrollments, upgrades, configurations, async,
                 wakeProvider, changeProvider, releaseProvider, auditProvider, quotaProvider,
-                transferProvider, manifestProvider, geminiOAuthProvider, null, oauthProvider);
+                transferProvider, manifestProvider, geminiOAuthProvider, null, oauthProvider, null);
     }
 
     /** Construction overload used by focused controller tests. */
@@ -113,7 +136,7 @@ public final class AdminController {
                     EnrollmentTokenService enrollments, UpgradeService upgrades,
                     AgentConfigurationService configurations, CenterAsyncExecutor async) {
         this(tokens, agents, tasks, null, null, enrollments, upgrades, configurations, async,
-                null, null, null, null, null, null, null, null, null, null);
+                null, null, null, null, null, null, null, null, null, null, null);
     }
 
     /**
@@ -286,6 +309,25 @@ public final class AdminController {
             if (audit != null) audit.record("agent.config.rollback", "admin", machineId, null, "medium", "accepted",
                     "generation=" + rolledBack.generation());
             return ResponseEntity.ok(rolledBack);
+        });
+    }
+
+    @GetMapping("/machines/{machineId}/telemetry/history")
+    public CompletableFuture<ResponseEntity<?>> machineTelemetryHistory(
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @PathVariable String machineId,
+            @RequestParam(defaultValue = "24") int hours) {
+        return execute(() -> {
+            authenticate(authorization);
+            agents.findMachine(machineId, java.time.Instant.now())
+                    .orElseThrow(() -> new IllegalArgumentException("machine not found"));
+            if (telemetryHistory == null) {
+                var clamped = Math.max(1, Math.min(AgentTelemetryHistoryService.MAX_HOURS,
+                        hours <= 0 ? AgentTelemetryHistoryService.DEFAULT_HOURS : hours));
+                return ResponseEntity.ok(new AgentTelemetryHistoryService.TelemetryHistoryResponse(
+                        machineId, clamped, AgentTelemetryHistoryService.BUCKET_SECONDS, java.util.List.of()));
+            }
+            return ResponseEntity.ok(telemetryHistory.history(machineId, hours));
         });
     }
 
