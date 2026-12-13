@@ -16,6 +16,22 @@ public interface AgentTransport {
 
     PollResponse poll(String machineId, String token, PollRequest request) throws IOException, InterruptedException;
 
+    /**
+     * Poll Center with explicit blocking preference. When a live WebSocket wake
+     * channel is ready, passing {@code waitForWork=false} sends an immediate
+     * heartbeat/dispatch check ({@code wait_ms=0}) while relying on WebSocket
+     * frames for sub-20ms wake-ups.
+     */
+    default PollResponse poll(String machineId, String token, PollRequest request, boolean waitForWork)
+            throws IOException, InterruptedException {
+        return poll(machineId, token, request);
+    }
+
+    /** True only for real network transports that can open an accompanying WebSocket wake channel. */
+    default boolean supportsWebSocketWake() {
+        return false;
+    }
+
     /** True after the Center confirms that the latest poll used long-polling. */
     default boolean longPollHonored() {
         return false;

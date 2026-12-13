@@ -1,7 +1,6 @@
 package com.prodigalgal.remotecontrolmcp.center;
 
 import com.prodigalgal.remotecontrolmcp.protocol.RuntimeEnvironment;
-
 import com.zaxxer.hikari.HikariDataSource;
 import java.net.URI;
 import java.nio.file.Path;
@@ -45,33 +44,33 @@ public final class DatabaseRuntimeInitializer
         var password = setting(environment, "RCM_CENTER_DATABASE_PASSWORD", null, "");
         var liquibaseEnabled = Boolean.parseBoolean(setting(environment,
                 "RCM_CENTER_LIQUIBASE_ENABLED", null, "true"));
-        // The durable filesystem backend is the default and is sufficient for
-        // a single Center.  An external object gateway is an explicit opt-in;
-        // no S3/MinIO/R2 service is required to start the production Center.
         var artifactBackend = setting(environment, "RCM_CENTER_ARTIFACT_STORE", "rcm.artifact.store", "filesystem").trim();
-        ArtifactStore configuredStore;
+        var dedupEnabled = Boolean.parseBoolean(setting(environment, "RCM_CENTER_ARTIFACT_DEDUP_ENABLED", null, "false"));
+        var compressionMode = setting(environment, "RCM_CENTER_ARTIFACT_COMPRESSION", null, "off");
+        var spoolDir = setting(environment, "RCM_CENTER_TRANSFER_SPOOL_ROOT", null, defaultSpoolRoot()).trim();
+
+        Supplier<ArtifactStore> artifactStoreSupplier;
         if ("filesystem".equalsIgnoreCase(artifactBackend)) {
             var artifactRoot = setting(environment, "RCM_CENTER_ARTIFACT_ROOT", null, defaultArtifactRoot()).trim();
             if (artifactRoot.isEmpty()) throw new IllegalStateException("RCM_CENTER_ARTIFACT_ROOT is required in postgres mode");
-            configuredStore = new FileSystemArtifactStore(Path.of(artifactRoot));
+            var baseStore = wrapArtifactStore(new FileSystemArtifactStore(Path.of(artifactRoot)), dedupEnabled, compressionMode, spoolDir);
+            artifactStoreSupplier = () -> baseStore;
         } else if ("http".equalsIgnoreCase(artifactBackend)) {
             var baseUrl = requiredSetting(environment, "RCM_CENTER_ARTIFACT_HTTP_BASE_URL", "rcm.artifact.http.base-url");
             var token = setting(environment, "RCM_CENTER_ARTIFACT_HTTP_TOKEN", "rcm.artifact.http.token", "");
             var timeout = parseDurationSeconds(setting(environment, "RCM_CENTER_ARTIFACT_HTTP_TIMEOUT_SECONDS",
                     "rcm.artifact.http.timeout-seconds", "30"));
-            configuredStore = new HttpArtifactStore(URI.create(baseUrl), token, timeout);
+            var baseStore = wrapArtifactStore(new HttpArtifactStore(URI.create(baseUrl), token, timeout), dedupEnabled, compressionMode, spoolDir);
+            artifactStoreSupplier = () -> baseStore;
+        } else if ("postgres".equalsIgnoreCase(artifactBackend)) {
+            artifactStoreSupplier = () -> wrapArtifactStore(
+                    new PostgresArtifactStore(beanFactory.getBean(JdbcTemplate.class),
+                            beanFactory.getBean(TransactionTemplate.class)),
+                    dedupEnabled, compressionMode, spoolDir);
         } else {
-            throw new IllegalStateException("RCM_CENTER_ARTIFACT_STORE must be filesystem (default) or http (opt-in)");
+            throw new IllegalStateException("RCM_CENTER_ARTIFACT_STORE must be filesystem (default), postgres, or http");
         }
-        if (Boolean.parseBoolean(setting(environment, "RCM_CENTER_ARTIFACT_DEDUP_ENABLED", null, "false"))) {
-            configuredStore = new ContentAddressedArtifactStore(configuredStore);
-        }
-        if ("gzip".equalsIgnoreCase(setting(environment, "RCM_CENTER_ARTIFACT_COMPRESSION", null, "off"))) {
-            var spool = setting(environment, "RCM_CENTER_TRANSFER_SPOOL_ROOT", null, defaultSpoolRoot()).trim();
-            configuredStore = new GzipArtifactStore(configuredStore, Path.of(spool));
-        }
-        var artifactStore = configuredStore;
-        register(registry, "artifactStore", ArtifactStore.class, () -> artifactStore, null);
+
         register(registry, "dataSource", HikariDataSource.class,
                 () -> DatabaseConfiguration.dataSource(url, username, password), "close");
         register(registry, "jdbcTemplate", JdbcTemplate.class,
@@ -82,6 +81,19 @@ public final class DatabaseRuntimeInitializer
                 () -> DatabaseConfiguration.transactionTemplate(beanFactory.getBean(JdbcTransactionManager.class)), null);
         register(registry, "liquibase", SpringLiquibase.class,
                 () -> DatabaseConfiguration.liquibase(beanFactory.getBean(DataSource.class), liquibaseEnabled), null);
+        register(registry, "artifactStore", ArtifactStore.class, artifactStoreSupplier, null);
+    }
+
+    private static ArtifactStore wrapArtifactStore(ArtifactStore store, boolean dedupEnabled,
+                                                   String compressionMode, String spoolDir) {
+        ArtifactStore wrapped = store;
+        if (dedupEnabled) {
+            wrapped = new ContentAddressedArtifactStore(wrapped);
+        }
+        if ("gzip".equalsIgnoreCase(compressionMode)) {
+            wrapped = new GzipArtifactStore(wrapped, Path.of(spoolDir));
+        }
+        return wrapped;
     }
 
     private static <T> void register(BeanDefinitionRegistry registry, String name, Class<T> type,

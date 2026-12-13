@@ -1,0 +1,52 @@
+databaseChangeLog:
+  - changeSet:
+      id: 043-telemetry-and-multi-replica
+      author: remote-connect-mcp
+      labels: agents,telemetry,artifacts
+      contexts: postgres
+      runInTransaction: true
+      preConditions:
+        - dbms:
+            type: postgresql
+      changes:
+        - sql:
+            splitStatements: true
+            sql: |
+              ALTER TABLE rcm_agent ADD COLUMN IF NOT EXISTS telemetry_json JSONB;
+
+              CREATE TABLE IF NOT EXISTS rcm_artifact_object (
+                  object_key VARCHAR(256) PRIMARY KEY,
+                  task_id VARCHAR(128) NOT NULL,
+                  sha256 CHAR(64) NOT NULL,
+                  total_bytes BIGINT NOT NULL CHECK (total_bytes >= 0),
+                  chunk_count INTEGER NOT NULL CHECK (chunk_count >= 0),
+                  created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+              );
+              CREATE INDEX IF NOT EXISTS idx_rcm_artifact_object_created
+                  ON rcm_artifact_object(created_at);
+
+              CREATE TABLE IF NOT EXISTS rcm_artifact_chunk (
+                  object_key VARCHAR(256) NOT NULL REFERENCES rcm_artifact_object(object_key) ON DELETE CASCADE,
+                  chunk_index INTEGER NOT NULL CHECK (chunk_index >= 0),
+                  chunk_data BYTEA NOT NULL,
+                  PRIMARY KEY (object_key, chunk_index)
+              );
+
+              CREATE TABLE IF NOT EXISTS rcm_transfer_spool_chunk (
+                  transfer_id VARCHAR(128) NOT NULL,
+                  chunk_offset BIGINT NOT NULL CHECK (chunk_offset >= 0),
+                  chunk_bytes INTEGER NOT NULL CHECK (chunk_bytes >= 0),
+                  chunk_data BYTEA NOT NULL,
+                  created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                  PRIMARY KEY (transfer_id, chunk_offset)
+              );
+              CREATE INDEX IF NOT EXISTS idx_rcm_transfer_spool_created
+                  ON rcm_transfer_spool_chunk(created_at);
+      rollback:
+        - sql:
+            splitStatements: true
+            sql: |
+              DROP TABLE IF EXISTS rcm_transfer_spool_chunk;
+              DROP TABLE IF EXISTS rcm_artifact_chunk;
+              DROP TABLE IF EXISTS rcm_artifact_object;
+              ALTER TABLE rcm_agent DROP COLUMN IF EXISTS telemetry_json;

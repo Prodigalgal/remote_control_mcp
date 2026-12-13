@@ -61,18 +61,36 @@ final class CommandRunner implements Runnable {
         TaskOutputSpool outputSpool = null;
         ProcessResourceSupervisor resourceSupervisor = null;
         TaskProgressFileWatcher progressWatcher = null;
+        ShellSessionManager.Prepared preparedSession = null;
         var outputFailure = new AtomicReference<Throwable>();
         try {
             var cwd = resolveCwd(task.cwd());
-            var command = shellCommand(task.command());
-            var builder = new ProcessBuilder(command).directory(cwd.toFile()).redirectErrorStream(true);
-            cleanEnvironment(builder.environment());
-            if (task.env() != null) {
-                task.env().forEach((key, value) -> {
-                    if (key != null && !key.isBlank() && value != null && !isSensitive(key)) {
-                        builder.environment().put(key, value);
-                    }
-                });
+            var sessionKey = ShellSessionManager.sessionKey(task.env());
+            var closeSession = ShellSessionManager.isCloseRequested(task.env());
+            ProcessBuilder builder;
+            if (sessionKey != null) {
+                var probe = new ProcessBuilder(shellCommand(""));
+                cleanEnvironment(probe.environment());
+                preparedSession = ShellSessionManager.prepare(config.stateDir(), sessionKey, closeSession,
+                        task.command(), cwd, probe.environment(), task.env());
+                builder = new ProcessBuilder(preparedSession.command())
+                        .directory(preparedSession.cwd().toFile())
+                        .redirectErrorStream(true);
+                cleanEnvironment(builder.environment());
+                builder.environment().putAll(preparedSession.envOverlay());
+            } else {
+                var command = shellCommand(task.command());
+                builder = new ProcessBuilder(command).directory(cwd.toFile()).redirectErrorStream(true);
+                cleanEnvironment(builder.environment());
+                if (task.env() != null) {
+                    var targetEnv = builder.environment();
+                    task.env().forEach((key, value) -> {
+                        if (key != null && !key.isBlank() && value != null
+                                && !ShellSessionManager.isInternalKey(key) && !isSensitive(key)) {
+                            targetEnv.put(key, value);
+                        }
+                    });
+                }
             }
             outputSpool = new TaskOutputSpool(config.stateDir(), task.id(), TaskLimits.outputBytes(config, task), resourceBudget);
             process = builder.start();
@@ -111,7 +129,8 @@ final class CommandRunner implements Runnable {
             // state update is retried on this virtual thread.
             sendState(new TaskUpdateRequest("running", null, null, Instant.now(), null, false));
             TaskProgressReporter.send(LOG, transport, identity, task,
-                    new TaskProgressUpdate("running", 0, "command started", null, null, null));
+                    new TaskProgressUpdate("running", 0, "command started (pid=" + process.pid() + ")",
+                            process.pid(), null, "pid"));
 
             int exitCode;
             var timeoutSeconds = TaskLimits.timeoutSeconds(task, 0);
@@ -122,11 +141,17 @@ final class CommandRunner implements Runnable {
                 spool.complete();
                 cancelOutput(outputDrainFuture);
                 cancelOutput(outputUploadFuture);
-                awaitOutputs(outputDrainFuture, outputUploadFuture);
+                if (preparedSession != null) {
+                preparedSession.commitAfterRun();
+            }
+            awaitOutputs(outputDrainFuture, outputUploadFuture);
                 sendState(new TaskUpdateRequest("failed", null, "command timed out", null, Instant.now(), spool.truncated()));
                 return;
             } else {
                 exitCode = process.exitValue();
+            }
+            if (preparedSession != null) {
+                preparedSession.commitAfterRun();
             }
             awaitOutputs(outputDrainFuture, outputUploadFuture);
             var resourceViolation = resourceSupervisor == null ? null : resourceSupervisor.violation();
@@ -172,6 +197,7 @@ final class CommandRunner implements Runnable {
                 LOG.log(Level.WARNING, "could not report failed task " + task.id(), sendFailure);
             }
         } finally {
+            if (preparedSession != null) preparedSession.close();
             if (resourceSupervisor != null) resourceSupervisor.close();
             if (progressWatcher != null) progressWatcher.close();
             if (outputSpool != null) outputSpool.close();
@@ -257,7 +283,7 @@ final class CommandRunner implements Runnable {
         return AgentPaths.resolveCwd(config, identity.machineId(), task, requested);
     }
 
-    private static List<String> shellCommand(String command) {
+    static List<String> shellCommand(String command) {
         if (System.getProperty("os.name", "").toLowerCase().contains("win")) {
             return List.of("cmd.exe", "/d", "/s", "/c", command == null ? "" : command);
         }

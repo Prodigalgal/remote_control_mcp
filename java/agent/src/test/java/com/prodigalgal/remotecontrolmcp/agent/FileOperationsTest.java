@@ -149,4 +149,38 @@ class FileOperationsTest {
         assertFalse(Files.exists(target));
         try (var paths = Files.list(root)) { assertFalse(paths.anyMatch(path -> path.getFileName().toString().startsWith(".rcm-extract-"))); }
     }
+
+    @Test void lineSlicingGrepAndSurgicalEditWorkTogetherWithOptimisticLocking() throws Exception {
+        var srcDir = Files.createDirectory(root.resolve("src"));
+        var ignoredDir = Files.createDirectory(root.resolve("node_modules"));
+        Files.writeString(ignoredDir.resolve("noise.js"), "TARGET_TOKEN = 999\n");
+        var code = srcDir.resolve("App.java");
+        Files.writeString(code, "line1\r\nTARGET_TOKEN = 1;\r\nline3\r\nrepeat\r\nrepeat\r\n");
+
+        var grep = run(Map.of("operation", "grep", "path", root.toString(), "pattern", "target_token", "glob", "*.java", "context_lines", 1));
+        assertEquals(1, grep.get("count"));
+        @SuppressWarnings("unchecked")
+        var firstMatch = ((List<Map<String, Object>>) grep.get("matches")).getFirst();
+        assertEquals("src/App.java", firstMatch.get("path"));
+        assertEquals(2, firstMatch.get("line"));
+
+        var slice = run(Map.of("operation", "read", "path", code.toString(), "start_line", 2, "end_line", 3, "number_lines", true));
+        assertEquals("2: TARGET_TOKEN = 1;\n3: line3", slice.get("text"));
+        var sha = (String) slice.get("sha256");
+        assertNotNull(sha);
+
+        // LF old_text seamlessly patches a CRLF file while preserving CRLF line endings
+        var editRes = run(Map.of("operation", "edit", "path", code.toString(),
+                "old_text", "TARGET_TOKEN = 1;\nline3", "new_text", "TARGET_TOKEN = 42;\nline3",
+                "expected_sha256", sha));
+        assertEquals(1, editRes.get("replacements"));
+        assertTrue(Files.readString(code).contains("TARGET_TOKEN = 42;\r\nline3"));
+
+        // Ambiguous non-unique match is rejected unless replace_all=true
+        assertThrows(java.io.IOException.class, () -> run(Map.of(
+                "operation", "edit", "path", code.toString(), "old_text", "repeat", "new_text", "once")));
+        var allRes = run(Map.of("operation", "edit", "path", code.toString(),
+                "old_text", "repeat", "new_text", "done", "replace_all", true));
+        assertEquals(2, allRes.get("replacements"));
+    }
 }

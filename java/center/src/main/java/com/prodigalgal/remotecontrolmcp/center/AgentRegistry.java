@@ -2,6 +2,7 @@ package com.prodigalgal.remotecontrolmcp.center;
 
 import com.prodigalgal.remotecontrolmcp.protocol.AgentMetadata;
 import com.prodigalgal.remotecontrolmcp.protocol.AgentRuntimeDescriptor;
+import com.prodigalgal.remotecontrolmcp.protocol.AgentTelemetry;
 import com.prodigalgal.remotecontrolmcp.protocol.JsonCodec;
 import com.prodigalgal.remotecontrolmcp.protocol.PollRequest;
 import com.prodigalgal.remotecontrolmcp.protocol.PollResponse;
@@ -111,7 +112,8 @@ public final class AgentRegistry {
                 var previous = existing.map(Map.Entry::getValue).orElse(null);
                 var registered = new RegisteredAgent(metadata, tokenHash, now,
                         previous == null ? List.of() : previous.tags(),
-                        previous == null ? "" : previous.description());
+                        previous == null ? "" : previous.description(),
+                        previous == null ? null : previous.telemetry());
                 agents.put(machineId, registered);
                 var result = new RegisterResponse(machineId, token);
                 signalChange();
@@ -188,6 +190,9 @@ public final class AgentRegistry {
                 agent.validateIdentity(request.metadata());
                 agent.updateMetadata(request.metadata());
             }
+            if (request != null && request.telemetry() != null) {
+                agent.updateTelemetry(request.telemetry());
+            }
             agent.touch();
         } else {
             var storedHash = storedTokenHash(machineId);
@@ -198,7 +203,13 @@ public final class AgentRegistry {
                 validateHeartbeatIdentity(machineId, request.metadata());
             }
             jdbc.update("UPDATE rcm_agent SET last_seen_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE agent_id = ?", machineId);
-            if (request != null && request.metadata() != null) updateHeartbeatMetadata(machineId, request.metadata());
+            if (request != null && request.metadata() != null) {
+                updateHeartbeatMetadata(machineId, request.metadata(), request.telemetry());
+            } else if (request != null && request.telemetry() != null) {
+                var telemetryJson = new String(JsonCodec.write(request.telemetry()), StandardCharsets.UTF_8);
+                jdbc.update("UPDATE rcm_agent SET telemetry_json = CAST(? AS jsonb), updated_at = CURRENT_TIMESTAMP WHERE agent_id = ?",
+                        telemetryJson, machineId);
+            }
         }
         return PollResponse.empty();
     }
@@ -218,16 +229,28 @@ public final class AgentRegistry {
         }
     }
 
-    private void updateHeartbeatMetadata(String machineId, AgentMetadata metadata) {
+    private void updateHeartbeatMetadata(String machineId, AgentMetadata metadata, AgentTelemetry telemetry) {
         var capabilities = new String(JsonCodec.write(metadata.capabilities()), StandardCharsets.UTF_8);
         var runtime = new String(JsonCodec.write(metadata.runtime()), StandardCharsets.UTF_8);
+        if (telemetry == null) {
+            jdbc.update("""
+                    UPDATE rcm_agent SET hostname = ?, os = ?, arch = ?, version = ?,
+                        default_cwd = ?, capabilities = CAST(? AS jsonb),
+                        runtime_descriptor = CAST(? AS jsonb),
+                        updated_at = CURRENT_TIMESTAMP WHERE agent_id = ?
+                    """, metadata.hostname(), metadata.os(), metadata.arch(), metadata.version(),
+                    metadata.defaultCwd(), capabilities, runtime, machineId);
+            return;
+        }
+        var telemetryJson = new String(JsonCodec.write(telemetry), StandardCharsets.UTF_8);
         jdbc.update("""
                 UPDATE rcm_agent SET hostname = ?, os = ?, arch = ?, version = ?,
                     default_cwd = ?, capabilities = CAST(? AS jsonb),
                     runtime_descriptor = CAST(? AS jsonb),
+                    telemetry_json = CAST(? AS jsonb),
                     updated_at = CURRENT_TIMESTAMP WHERE agent_id = ?
                 """, metadata.hostname(), metadata.os(), metadata.arch(), metadata.version(),
-                metadata.defaultCwd(), capabilities, runtime, machineId);
+                metadata.defaultCwd(), capabilities, runtime, telemetryJson, machineId);
     }
 
     public boolean acceptsAgent(String machineId, String agentToken) {
@@ -253,7 +276,7 @@ public final class AgentRegistry {
         var rows = jdbc.query("""
                 SELECT agent_id, machine_name, host_id, hostname, os, arch, version,
                        default_cwd, capabilities, runtime_descriptor, tags_json, description,
-                       created_at, last_seen_at
+                       telemetry_json, created_at, last_seen_at
                   FROM rcm_agent WHERE agent_id = ?
                 """, ps -> ps.setString(1, machineId), (rs, rowNum) -> machineView(rs, now));
         return rows.stream().findFirst();
@@ -340,7 +363,7 @@ public final class AgentRegistry {
         return List.copyOf(jdbc.query("""
                 SELECT agent_id, machine_name, host_id, hostname, os, arch, version,
                        default_cwd, capabilities, runtime_descriptor, tags_json, description,
-                       created_at, last_seen_at
+                       telemetry_json, created_at, last_seen_at
                   FROM rcm_agent ORDER BY machine_name, agent_id OFFSET ? LIMIT ?
                 """, ps -> {
                     ps.setInt(1, offset);
@@ -411,13 +434,22 @@ public final class AgentRegistry {
             }
         }
         var description = rs.getString("description");
+        AgentTelemetry telemetry = null;
+        var telemetryJson = rs.getString("telemetry_json");
+        if (telemetryJson != null && !telemetryJson.isBlank()) {
+            try {
+                telemetry = JsonCodec.read(telemetryJson.getBytes(StandardCharsets.UTF_8), AgentTelemetry.class);
+            } catch (RuntimeException ignored) {
+                telemetry = null;
+            }
+        }
         return new MachineView(
                 rs.getString("agent_id"), rs.getString("machine_name"), rs.getString("host_id"),
                 rs.getString("hostname"), rs.getString("os"), rs.getString("arch"), rs.getString("version"),
                 rs.getString("default_cwd"),
                 capabilities, created == null ? null : created.toInstant(), last,
                 last != null && now.minusSeconds(45).isBefore(last), runtime,
-                tags, description == null ? "" : description);
+                tags, description == null ? "" : description, telemetry);
     }
 
     public int size() {
@@ -522,14 +554,16 @@ public final class AgentRegistry {
         private volatile Instant lastSeen;
         private volatile List<String> tags;
         private volatile String description;
+        private volatile AgentTelemetry telemetry;
 
         private RegisteredAgent(AgentMetadata metadata, byte[] tokenHash, Instant lastSeen,
-                                List<String> tags, String description) {
+                                List<String> tags, String description, AgentTelemetry telemetry) {
             this.metadata = metadata;
             this.tokenHash = tokenHash;
             this.lastSeen = lastSeen;
             this.tags = tags == null ? List.of() : List.copyOf(tags);
             this.description = description == null ? "" : description;
+            this.telemetry = telemetry;
         }
 
         private byte[] tokenHash() {
@@ -548,9 +582,17 @@ public final class AgentRegistry {
             return description;
         }
 
+        private AgentTelemetry telemetry() {
+            return telemetry;
+        }
+
         private void updateSemanticMetadata(List<String> newTags, String newDescription) {
             this.tags = newTags == null ? List.of() : List.copyOf(newTags);
             this.description = newDescription == null ? "" : newDescription;
+        }
+
+        private void updateTelemetry(AgentTelemetry value) {
+            this.telemetry = value;
         }
 
         private void touch() {
@@ -571,7 +613,7 @@ public final class AgentRegistry {
             return new MachineView(id, metadata.name(), metadata.hostId(), metadata.hostname(), metadata.os(), metadata.arch(), metadata.version(),
                     metadata.defaultCwd(), metadata.capabilities(), lastSeen, lastSeen,
                     lastSeen != null && now.minusSeconds(45).isBefore(lastSeen), metadata.runtime(),
-                    tags, description);
+                    tags, description, telemetry);
         }
     }
 

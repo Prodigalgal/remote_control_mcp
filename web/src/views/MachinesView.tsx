@@ -4,6 +4,7 @@ import { StatusBadge } from '../components/StatusBadge'
 import { CopyButton } from '../components/CopyButton'
 import { EmptyState } from '../components/EmptyState'
 import { PaginationBar } from '../components/PaginationBar'
+import { TelemetryInline } from '../components/TelemetryMeters'
 import { MachineWorkbenchModal, type MachineWorkbenchTab } from '../components/MachineWorkbenchModal'
 import { listMachinesPage, type Machine, type Task } from '../api'
 import { matchesMachine, usePagedTail, usePagination } from '../utils'
@@ -125,6 +126,7 @@ export function MachinesView({
                 <th>机器名称与语义名片</th>
                 <th>主机与平台</th>
                 <th>支持能力</th>
+                <th>资源水位</th>
                 <th>状态与心跳</th>
                 <th style={{ textAlign: 'right' }}>操作</th>
               </tr>
@@ -199,6 +201,9 @@ export function MachinesView({
                         </div>
                       </td>
                       <td>
+                        <TelemetryInline telemetry={machine.telemetry} online={machine.online} />
+                      </td>
+                      <td>
                         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 3 }}>
                           <StatusBadge
                             label={machine.online ? '在线' : '离线'}
@@ -259,7 +264,7 @@ export function MachinesView({
                 })
               ) : (
                 <tr>
-                  <td colSpan={5} style={{ padding: 0 }}>
+                  <td colSpan={6} style={{ padding: 0 }}>
                     <EmptyState
                       title="暂无符合条件的机器节点"
                       description="切换筛选状态或前往「添加机器」生成一键安装脚本"

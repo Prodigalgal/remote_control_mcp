@@ -58,25 +58,35 @@ final class DurableTaskStore {
     }
 
     Started start(TaskCommand task, Path cwd, long maxOutputBytes, AgentResourceBudget budget) throws IOException {
+        return start(task, cwd, maxOutputBytes, budget, null);
+    }
+
+    Started start(TaskCommand task, Path cwd, long maxOutputBytes, AgentResourceBudget budget,
+                  ShellSessionManager.Prepared preparedSession) throws IOException {
         if (maxOutputBytes < 1) throw new IllegalArgumentException("maxOutputBytes must be positive");
         var safeId = safe(task.id());
         var output = directory.resolve(safeId + ".log");
         var recordPath = directory.resolve(safeId + ".json");
         Files.deleteIfExists(output);
-        var builder = new ProcessBuilder(shell(task.command()))
-                .directory(cwd.toFile())
+        var effectiveCwd = preparedSession != null ? preparedSession.cwd() : cwd;
+        var argv = preparedSession != null ? preparedSession.command() : shell(task.command());
+        var builder = new ProcessBuilder(argv)
+                .directory(effectiveCwd.toFile())
                 .redirectErrorStream(true)
                 .redirectOutput(ProcessBuilder.Redirect.to(output.toFile()));
         CommandRunner.cleanEnvironment(builder.environment());
-        if (task.env() != null) {
+        if (preparedSession != null) {
+            builder.environment().putAll(preparedSession.envOverlay());
+        } else if (task.env() != null) {
             task.env().forEach((key, value) -> {
-                if (key != null && !key.isBlank() && value != null && !CommandRunner.isSensitive(key)) {
+                if (key != null && !key.isBlank() && value != null
+                        && !ShellSessionManager.isInternalKey(key) && !CommandRunner.isSensitive(key)) {
                     builder.environment().put(key, value);
                 }
             });
         }
         var process = builder.start();
-        var record = new Record(task.id(), process.pid(), task.command(), cwd.toString(), task.createdAt(),
+        var record = new Record(task.id(), process.pid(), task.command(), effectiveCwd.toString(), task.createdAt(),
                 output.toString(), recordPath.toString(), false, null, null, task.contract(), task.attempt());
         try {
             write(recordPath, record);

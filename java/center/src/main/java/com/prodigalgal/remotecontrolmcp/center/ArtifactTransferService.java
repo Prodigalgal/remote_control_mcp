@@ -514,9 +514,10 @@ public final class ArtifactTransferService {
             // pre-lock snapshot must never be used to recreate a stale offset.
             row = findTransfer(transferId).orElseThrow(() -> new IllegalArgumentException("file transfer not found"));
             try {
-                var partial = resumePath(transferId);
+                var dbSpool = useDatabaseResumeSpool();
+                var partial = dbSpool ? null : resumePath(transferId);
                 var offset = "delivered".equals(row.status()) ? row.bytes()
-                        : regularFileSize(partial);
+                        : dbSpool ? databaseResumeSize(transferId) : regularFileSize(partial);
                 if (offset > 0) resumeCount.incrementAndGet();
                 if (offset < 0 || offset > MAX_BYTES || (jdbc != null && row.bytes() > 0 && offset > row.bytes())) {
                     throw new IOException("Center resume spool is outside the transfer size");
@@ -572,8 +573,9 @@ public final class ArtifactTransferService {
                 if ("failed".equals(row.status()) || "canceled".equals(row.status())) {
                     throw new IllegalArgumentException("file transfer is not resumable");
                 }
-                var partial = resumePath(transferId);
-                var current = regularFileSize(partial);
+                var dbSpool = useDatabaseResumeSpool();
+                var partial = dbSpool ? null : resumePath(transferId);
+                var current = dbSpool ? databaseResumeSize(transferId) : regularFileSize(partial);
                 if (current > 0) resumeCount.incrementAndGet();
                 if (current > total || current > MAX_BYTES) throw new IOException("Center resume spool exceeds the declared size");
                 if (offset < current) {
@@ -603,27 +605,35 @@ public final class ArtifactTransferService {
                 var safeMime = normalizeMime(mimeType == null || mimeType.isBlank() ? row.mimeType() : mimeType);
                 initializeChunkMetadata(row, total, safeSha);
                 markDelivering(row);
-                try (var persistent = resources.ensurePersistentSpoolCapacity(partial.getParent(), contentLength);
-                     var reservation = resources.reserve(row.principalId(), row.machineId(), contentLength)) {
-                    appendChunk(input, partial, contentLength, transferId);
+                if (dbSpool) {
+                    try (var reservation = resources.reserve(row.principalId(), row.machineId(), contentLength)) {
+                        appendDatabaseResumeChunk(transferId, offset, input, contentLength);
+                    }
+                } else {
+                    try (var persistent = resources.ensurePersistentSpoolCapacity(partial.getParent(), contentLength);
+                         var reservation = resources.reserve(row.principalId(), row.machineId(), contentLength)) {
+                        appendChunk(input, partial, contentLength, transferId);
+                    }
                 }
-                var next = regularFileSize(partial);
+                var next = dbSpool ? databaseResumeSize(transferId) : regularFileSize(partial);
                 updateTransferProgress(transferId, next);
                 if (next < total) {
                     return new FileTransferResponse(row.transferId(), row.artifactId(), "delivering", next, "", null);
                 }
                 if (next != total) throw new IOException("resumable transfer ended at an invalid offset");
-                var actualSha = sha256File(partial);
+                var actualSha = dbSpool ? sha256DatabaseResume(transferId, total) : sha256File(partial);
                 var finalSha = safeSha.isBlank() ? actualSha : safeSha;
                 if (!actualSha.equalsIgnoreCase(finalSha)) {
                     markFailed(row, "resumable transfer SHA-256 mismatch");
-                    Files.deleteIfExists(partial);
+                    if (dbSpool) deleteDatabaseResumeSpool(transferId);
+                    else Files.deleteIfExists(partial);
                     forgetPartialSpool(transferId);
                     throw new IllegalArgumentException("resumable transfer SHA-256 mismatch");
                 }
                 String objectKey = null;
                 try {
-                    try (var objectInput = Files.newInputStream(partial, LinkOption.NOFOLLOW_LINKS, StandardOpenOption.READ)) {
+                    try (var objectInput = dbSpool ? openDatabaseResumeStream(transferId, total)
+                            : Files.newInputStream(partial, LinkOption.NOFOLLOW_LINKS, StandardOpenOption.READ)) {
                         objectKey = store.put(row.artifactId(), actualSha, objectInput, total);
                     }
                     tasks.assertCurrentAttempt(machineId, row.taskId(), attempt);
@@ -632,8 +642,9 @@ public final class ArtifactTransferService {
                             row.principalId(), row.machineId(), safeName, safeMime, total, actualSha, "delivered", null,
                             publicUrl(row.artifactId(), new TaskOrigin(row.principalId(), TaskOrigin.CONFIGURED_TOKEN, ""), taskSession(row.taskId()), "download"), total),
                             objectKey, "", row.sourcePath(), memoryExpiry(transferId)));
-                Files.deleteIfExists(partial);
-                forgetPartialSpool(transferId);
+                    if (dbSpool) deleteDatabaseResumeSpool(transferId);
+                    else Files.deleteIfExists(partial);
+                    forgetPartialSpool(transferId);
                     return new FileTransferResponse(transferId, row.artifactId(), "delivered", total, actualSha, null);
                 } catch (RuntimeException failure) {
                     if (objectKey != null && !(failure instanceof SecurityException)) {
@@ -1660,12 +1671,149 @@ public final class ArtifactTransferService {
     /** Best-effort deletion of a durable resumable prefix; never creates a directory. */
     private void deleteResumeSpool(String transferId) {
         if (transferId == null || transferId.isBlank()) return;
+        if (useDatabaseResumeSpool()) {
+            deleteDatabaseResumeSpool(transferId);
+        }
         var resumeRoot = transferSpoolRoot.resolve("resume").normalize();
         var safe = transferId.replaceAll("[^A-Za-z0-9._-]", "_");
         var path = resumeRoot.resolve(safe + ".part").normalize();
         if (!path.startsWith(resumeRoot)) return;
         try { Files.deleteIfExists(path); } catch (IOException ignored) { }
         forgetPartialSpool(transferId);
+    }
+
+    private boolean useDatabaseResumeSpool() {
+        return jdbc != null && store != null && store.backend().contains("postgres");
+    }
+
+    private long databaseResumeSize(String transferId) {
+        var sum = jdbc.queryForObject("""
+                SELECT COALESCE(SUM(chunk_bytes), 0)
+                  FROM rcm_transfer_spool_chunk
+                 WHERE transfer_id = ?
+                """, Long.class, transferId);
+        return sum == null ? 0L : sum;
+    }
+
+    private void deleteDatabaseResumeSpool(String transferId) {
+        if (jdbc == null || transferId == null || transferId.isBlank()) return;
+        try {
+            jdbc.update("DELETE FROM rcm_transfer_spool_chunk WHERE transfer_id = ?", transferId);
+        } catch (RuntimeException ignored) {
+        }
+    }
+
+    private void appendDatabaseResumeChunk(String transferId, long startOffset, InputStream input, long contentLength)
+            throws IOException {
+        if (contentLength <= 0) return;
+        var deadlineNanos = System.nanoTime() + DOWNLOAD_TIMEOUT.toNanos();
+        var buffer = new byte[PostgresArtifactStore.CHUNK_BYTES];
+        long remaining = contentLength;
+        long cursor = startOffset;
+        while (remaining > 0) {
+            int targetLen = (int) Math.min(buffer.length, remaining);
+            int filled = 0;
+            while (filled < targetLen) {
+                var slice = new byte[targetLen - filled];
+                int read = readWithWatchdog(input, slice, deadlineNanos);
+                if (read < 0) {
+                    throw new IOException("resumable chunk ended prematurely");
+                }
+                if (read == 0) continue;
+                System.arraycopy(slice, 0, buffer, filled, read);
+                filled += read;
+            }
+            var data = filled == buffer.length ? Arrays.copyOf(buffer, filled) : Arrays.copyOf(buffer, filled);
+            final long rowOffset = cursor;
+            final int rowLen = filled;
+            Runnable writeRow = () -> {
+                jdbc.query("SELECT pg_advisory_xact_lock(hashtextextended(?, 17))",
+                        ps -> ps.setString(1, transferId), rs -> null);
+                jdbc.update("""
+                        INSERT INTO rcm_transfer_spool_chunk(transfer_id, chunk_offset, chunk_bytes, chunk_data)
+                        VALUES (?, ?, ?, ?)
+                        ON CONFLICT (transfer_id, chunk_offset) DO NOTHING
+                        """, ps -> {
+                    ps.setString(1, transferId);
+                    ps.setLong(2, rowOffset);
+                    ps.setInt(3, rowLen);
+                    ps.setBytes(4, data);
+                });
+            };
+            if (transactions == null) writeRow.run();
+            else transactions.executeWithoutResult(status -> writeRow.run());
+            cursor += filled;
+            remaining -= filled;
+            updateTransferProgress(transferId, cursor);
+        }
+    }
+
+    private String sha256DatabaseResume(String transferId, long expectedTotal) throws IOException {
+        try (var stream = openDatabaseResumeStream(transferId, expectedTotal)) {
+            var digest = MessageDigest.getInstance("SHA-256");
+            var buffer = new byte[256 * 1024];
+            int read;
+            while ((read = stream.read(buffer)) >= 0) {
+                if (read > 0) digest.update(buffer, 0, read);
+            }
+            return HexFormat.of().formatHex(digest.digest());
+        } catch (java.security.NoSuchAlgorithmException exception) {
+            throw new IOException("SHA-256 is unavailable", exception);
+        }
+    }
+
+    private InputStream openDatabaseResumeStream(String transferId, long expectedTotal) {
+        var offsets = jdbc.query("""
+                SELECT chunk_offset FROM rcm_transfer_spool_chunk
+                 WHERE transfer_id = ?
+                 ORDER BY chunk_offset
+                """, ps -> ps.setString(1, transferId), (rs, rowNum) -> rs.getLong(1));
+        return new InputStream() {
+            private int idx;
+            private byte[] current = new byte[0];
+            private int pos;
+            private long emitted;
+
+            @Override
+            public int read() throws IOException {
+                var one = new byte[1];
+                int n = read(one, 0, 1);
+                return n < 0 ? -1 : (one[0] & 0xFF);
+            }
+
+            @Override
+            public int read(byte[] b, int off, int len) throws IOException {
+                java.util.Objects.checkFromIndexSize(off, len, b.length);
+                if (len == 0) return 0;
+                while (pos >= current.length) {
+                    if (idx >= offsets.size()) {
+                        if (emitted != expectedTotal) {
+                            throw new IOException("database transfer spool size mismatch");
+                        }
+                        return -1;
+                    }
+                    final long chunkOffset = offsets.get(idx++);
+                    if (chunkOffset != emitted) {
+                        throw new IOException("database transfer spool has non-contiguous chunk offset");
+                    }
+                    var bytes = jdbc.query("""
+                            SELECT chunk_data FROM rcm_transfer_spool_chunk
+                             WHERE transfer_id = ? AND chunk_offset = ?
+                            """, ps -> {
+                        ps.setString(1, transferId);
+                        ps.setLong(2, chunkOffset);
+                    }, rs -> rs.next() ? rs.getBytes(1) : null);
+                    if (bytes == null) throw new IOException("missing transfer spool chunk at offset " + chunkOffset);
+                    current = bytes;
+                    pos = 0;
+                }
+                int n = Math.min(len, current.length - pos);
+                System.arraycopy(current, pos, b, off, n);
+                pos += n;
+                emitted += n;
+                return n;
+            }
+        };
     }
 
     private void persistInbound(TaskOrigin origin, TransferDescriptor descriptor, String objectKey, String destinationPath) {

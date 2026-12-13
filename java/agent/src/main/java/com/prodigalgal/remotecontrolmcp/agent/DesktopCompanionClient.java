@@ -63,7 +63,9 @@ final class DesktopCompanionClient {
                 action.cwd(), action.text(), action.x(), action.y(), action.key(), action.x2(), action.y2(),
                 action.durationMs(), action.screen(), action.windowTitle(),
                 contract == null ? null : contract.expiresAt(),
-                contract == null ? null : contract.sessionId());
+                contract == null ? null : contract.sessionId(),
+                action.maxWidth(), action.format(), action.quality(),
+                action.ref(), action.clear(), action.coordSpace());
         var payload = JsonCodec.write(request);
         if (payload.length > 128 * 1024) throw new IOException("desktop companion request is too large");
         var timeoutMillis = Math.max(1000, Math.min(300_000, timeout.toMillis()));

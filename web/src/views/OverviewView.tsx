@@ -13,6 +13,7 @@ import { MetricCard } from '../components/MetricCard'
 import { StatusBadge } from '../components/StatusBadge'
 import { EmptyState } from '../components/EmptyState'
 import { CopyButton } from '../components/CopyButton'
+import { TelemetryInline } from '../components/TelemetryMeters'
 import { MachineWorkbenchModal, type MachineWorkbenchTab } from '../components/MachineWorkbenchModal'
 import { TaskDetailModal, summarizeTaskCommand } from '../components/TaskDetailModal'
 import { UpgradeDetailModal } from '../components/UpgradeDetailModal'
@@ -166,7 +167,7 @@ export function OverviewView({
                     <th>节点名称</th>
                     <th>平台</th>
                     <th>能力</th>
-                    <th>并发配额</th>
+                    <th>资源与配额</th>
                     <th>状态</th>
                   </tr>
                 </thead>
@@ -214,9 +215,14 @@ export function OverviewView({
                         </div>
                       </td>
                       <td>
-                        <span className="font-mono" style={{ fontSize: '11.5px' }}>
-                          {machine.runtime ? `并发 ${machine.runtime.maxConcurrency} · g${machine.runtime.configGeneration}` : '默认'}
-                        </span>
+                        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 3 }}>
+                          {machine.telemetry ? (
+                            <TelemetryInline telemetry={machine.telemetry} online={machine.online} compact />
+                          ) : null}
+                          <span className="font-mono" style={{ fontSize: '11px', color: 'var(--text-tertiary)' }}>
+                            {machine.runtime ? `并发 ${machine.runtime.maxConcurrency} · g${machine.runtime.configGeneration}` : '默认配额'}
+                          </span>
+                        </div>
                       </td>
                       <td>
                         <StatusBadge

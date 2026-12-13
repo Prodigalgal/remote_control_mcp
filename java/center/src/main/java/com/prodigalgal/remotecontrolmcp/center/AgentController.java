@@ -76,7 +76,9 @@ public final class AgentController {
         return execute(() -> {
             RegisterResponse response = registry.register(request, bearerValue(authorization));
             return ResponseEntity.status(HttpStatus.CREATED)
-                    .header(TransportNegotiation.HEADER_USER_CONTEXT, TransportNegotiation.USER_CONTEXT_VERSION).body(response);
+                    .header(TransportNegotiation.HEADER_USER_CONTEXT, TransportNegotiation.USER_CONTEXT_VERSION)
+                    .header(TransportNegotiation.HEADER_TELEMETRY, TransportNegotiation.TELEMETRY_VERSION)
+                    .body(response);
         });
     }
 
@@ -97,11 +99,13 @@ public final class AgentController {
             if (normalizedWait > 0 && wakes != null) {
                 return ResponseEntity.ok().header("X-RCM-Long-Poll", "accepted")
                         .header(TransportNegotiation.HEADER_USER_CONTEXT, TransportNegotiation.USER_CONTEXT_VERSION)
+                        .header(TransportNegotiation.HEADER_TELEMETRY, TransportNegotiation.TELEMETRY_VERSION)
                         .header(TransportNegotiation.HEADER_CAPABILITIES, TransportNegotiation.SERVER_CAPABILITIES)
                         .header(TransportNegotiation.HEADER_SELECTED, selectedTransport).body(response);
             }
             return ResponseEntity.ok().header(TransportNegotiation.HEADER_CAPABILITIES, TransportNegotiation.SERVER_CAPABILITIES)
                     .header(TransportNegotiation.HEADER_USER_CONTEXT, TransportNegotiation.USER_CONTEXT_VERSION)
+                    .header(TransportNegotiation.HEADER_TELEMETRY, TransportNegotiation.TELEMETRY_VERSION)
                     .header(TransportNegotiation.HEADER_SELECTED, selectedTransport).body(response);
         });
     }

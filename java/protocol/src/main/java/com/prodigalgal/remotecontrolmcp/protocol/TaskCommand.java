@@ -1,5 +1,7 @@
 package com.prodigalgal.remotecontrolmcp.protocol;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -61,19 +63,48 @@ public record TaskCommand(
         return new TaskCommand(id, kind, requiredCapability, command, cwd, env, timeoutSeconds, desktop, createdAt, contract, value, fileTransfer);
     }
 
-    public record DesktopAction(String operation, String executable, List<String> args, String cwd,
-                                String text, Integer x, Integer y, String key,
-                                Integer x2, Integer y2, Integer durationMs, Integer screen,
-                                String windowTitle) {
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record DesktopAction(
+            String operation,
+            String executable,
+            List<String> args,
+            String cwd,
+            String text,
+            Integer x,
+            Integer y,
+            String key,
+            Integer x2,
+            Integer y2,
+            @JsonProperty("duration_ms") Integer durationMs,
+            Integer screen,
+            @JsonProperty("window_title") String windowTitle,
+            @JsonProperty("max_width") Integer maxWidth,
+            String format,
+            Integer quality,
+            String ref,
+            Boolean clear,
+            @JsonProperty("coord_space") String coordSpace) {
+
         /** Local construction overload for operations without extended fields. */
         public DesktopAction(String operation, String executable, List<String> args, String cwd) {
-            this(operation, executable, args, cwd, null, null, null, null, null, null, null, null, null);
+            this(operation, executable, args, cwd, null, null, null, null, null, null, null, null, null,
+                    null, null, null, null, null, null);
         }
 
         /** Local construction overload for text and point operations. */
         public DesktopAction(String operation, String executable, List<String> args, String cwd,
                              String text, Integer x, Integer y, String key) {
-            this(operation, executable, args, cwd, text, x, y, key, null, null, null, null, null);
+            this(operation, executable, args, cwd, text, x, y, key, null, null, null, null, null,
+                    null, null, null, null, null, null);
+        }
+
+        /** Backwards-compatible 13-field constructor. */
+        public DesktopAction(String operation, String executable, List<String> args, String cwd,
+                             String text, Integer x, Integer y, String key,
+                             Integer x2, Integer y2, Integer durationMs, Integer screen,
+                             String windowTitle) {
+            this(operation, executable, args, cwd, text, x, y, key, x2, y2, durationMs, screen, windowTitle,
+                    null, null, null, null, null, null);
         }
 
         public DesktopAction {

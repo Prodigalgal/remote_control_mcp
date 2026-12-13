@@ -12,6 +12,7 @@ import { GlassDialog } from './GlassDialog'
 import { StatusBadge } from './StatusBadge'
 import { CopyButton } from './CopyButton'
 import { EmptyState } from './EmptyState'
+import { TelemetryCard } from './TelemetryMeters'
 import { TaskInspectorPanel, summarizeTaskCommand } from './TaskDetailModal'
 import { useToast } from './ToastProvider'
 import { FilesView } from '../views/FilesView'
@@ -504,6 +505,9 @@ export function MachineWorkbenchModal({
               </button>
             </div>
           </div>
+
+          {/* Live Host Telemetry Watermarks */}
+          <TelemetryCard telemetry={machine.telemetry} online={machine.online} />
 
           {/* Balanced 2-Column Identity & Runtime Quotas */}
           <div className="machine-modal-grid">
