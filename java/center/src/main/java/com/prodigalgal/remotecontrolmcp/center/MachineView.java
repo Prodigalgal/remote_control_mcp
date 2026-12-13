@@ -68,4 +68,9 @@ public record MachineView(
         return new MachineView(id, name, hostId, hostname, os, arch, version, defaultCwd, capabilities,
                 createdAt, lastSeen, online, runtime, tags, description, telemetry, enabled);
     }
+
+    public MachineView withLiveOverlay(Instant liveLastSeen, boolean liveOnline, AgentTelemetry liveTelemetry) {
+        return new MachineView(id, name, hostId, hostname, os, arch, version, defaultCwd, capabilities,
+                createdAt, liveLastSeen, liveOnline, runtime, tags, description, liveTelemetry, telemetryEnabled);
+    }
 }

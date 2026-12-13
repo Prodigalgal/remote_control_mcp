@@ -35,21 +35,31 @@ public final class McpPrincipalService {
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transactions;
     private final McpAccessService access;
+    private final ValkeyAgentLiveStateStore liveState;
     private final Map<String, MemoryToken> memoryTokens = new ConcurrentHashMap<>();
 
     @org.springframework.beans.factory.annotation.Autowired
     public McpPrincipalService(ObjectProvider<JdbcTemplate> jdbcProvider,
                                ObjectProvider<TransactionTemplate> transactionProvider,
-                               ObjectProvider<McpAccessService> accessProvider) {
+                               ObjectProvider<McpAccessService> accessProvider,
+                               ObjectProvider<ValkeyAgentLiveStateStore> liveStateProvider) {
         this.jdbc = jdbcProvider == null ? null : jdbcProvider.getIfAvailable();
         this.transactions = transactionProvider == null ? null : transactionProvider.getIfAvailable();
         this.access = accessProvider == null ? null : accessProvider.getIfAvailable();
+        this.liveState = liveStateProvider == null ? null : liveStateProvider.getIfAvailable();
+    }
+
+    public McpPrincipalService(ObjectProvider<JdbcTemplate> jdbcProvider,
+                               ObjectProvider<TransactionTemplate> transactionProvider,
+                               ObjectProvider<McpAccessService> accessProvider) {
+        this(jdbcProvider, transactionProvider, accessProvider, null);
     }
 
     McpPrincipalService() {
         this.jdbc = null;
         this.transactions = null;
         this.access = null;
+        this.liveState = null;
     }
 
     /** Resolve and validate a plaintext Bearer value without persisting it. */
@@ -57,7 +67,15 @@ public final class McpPrincipalService {
         var value = normalizeToken(candidate);
         if (value.isEmpty()) return Optional.empty();
         var hash = sha256(value);
-        return resolveDatabase(hash).or(() -> resolveMemory(hash));
+        if (jdbc != null && liveState != null && liveState.isAvailable()) {
+            var cached = liveState.getCachedTokenPrincipal("mcp", hash);
+            if (cached != null) return Optional.of(cached);
+        }
+        var resolved = resolveDatabase(hash).or(() -> resolveMemory(hash));
+        if (jdbc != null && liveState != null && resolved.isPresent()) {
+            liveState.putCachedTokenPrincipal("mcp", hash, resolved.get());
+        }
+        return resolved;
     }
 
     /** Issue a token; plaintext is returned to the caller exactly once. */
@@ -200,6 +218,9 @@ public final class McpPrincipalService {
                         entry.getValue().machinePermissions()));
                 changed = true;
             }
+        }
+        if (changed && liveState != null) {
+            liveState.bumpAuthEpoch();
         }
         return changed;
     }

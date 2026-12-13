@@ -38,6 +38,7 @@ public final class McpOAuthService {
     private final TransactionTemplate transactions;
     private final GeminiOAuthClientService geminiClients;
     private final OAuthClientService oauthClients;
+    private final ValkeyAgentLiveStateStore liveState;
     private final Map<String, AuthorizationCode> codes = new ConcurrentHashMap<>();
     private final Map<String, OAuthToken> accessTokens = new ConcurrentHashMap<>();
     private final Map<String, OAuthToken> refreshTokens = new ConcurrentHashMap<>();
@@ -47,17 +48,27 @@ public final class McpOAuthService {
                            ObjectProvider<JdbcTemplate> jdbcProvider,
                            ObjectProvider<TransactionTemplate> transactionProvider,
                            ObjectProvider<GeminiOAuthClientService> geminiClientProvider,
-                           ObjectProvider<OAuthClientService> oauthClientProvider) {
+                           ObjectProvider<OAuthClientService> oauthClientProvider,
+                           ObjectProvider<ValkeyAgentLiveStateStore> liveStateProvider) {
         this.config = config;
         this.principals = principals;
         this.jdbc = jdbcProvider == null ? null : jdbcProvider.getIfAvailable();
         this.transactions = transactionProvider == null ? null : transactionProvider.getIfAvailable();
+        this.liveState = liveStateProvider == null ? null : liveStateProvider.getIfAvailable();
         var providedGemini = geminiClientProvider == null ? null : geminiClientProvider.getIfAvailable();
         this.geminiClients = providedGemini != null ? providedGemini
-                : new GeminiOAuthClientService(config, jdbcProvider, transactionProvider);
+                : new GeminiOAuthClientService(config, jdbcProvider, transactionProvider, liveStateProvider);
         var providedOAuth = oauthClientProvider == null ? null : oauthClientProvider.getIfAvailable();
         this.oauthClients = providedOAuth != null ? providedOAuth
-                : new OAuthClientService(config, jdbcProvider, transactionProvider);
+                : new OAuthClientService(config, jdbcProvider, transactionProvider, liveStateProvider);
+    }
+
+    public McpOAuthService(CenterOAuthConfig config, McpPrincipalService principals,
+                           ObjectProvider<JdbcTemplate> jdbcProvider,
+                           ObjectProvider<TransactionTemplate> transactionProvider,
+                           ObjectProvider<GeminiOAuthClientService> geminiClientProvider,
+                           ObjectProvider<OAuthClientService> oauthClientProvider) {
+        this(config, principals, jdbcProvider, transactionProvider, geminiClientProvider, oauthClientProvider, null);
     }
 
     McpOAuthService(CenterOAuthConfig config, McpPrincipalService principals,
@@ -91,6 +102,7 @@ public final class McpOAuthService {
         this.transactions = null;
         this.geminiClients = geminiClients == null ? new GeminiOAuthClientService(config) : geminiClients;
         this.oauthClients = oauthClients == null ? new OAuthClientService(config) : oauthClients;
+        this.liveState = null;
     }
 
     McpOAuthService(CenterOAuthConfig config, McpPrincipalService principals) {
@@ -111,8 +123,12 @@ public final class McpOAuthService {
             return Optional.empty();
         }
         if (jdbc == null) return Optional.empty();
+        if (liveState != null && liveState.isAvailable()) {
+            var cached = liveState.getCachedTokenPrincipal("oauth", hash);
+            if (cached != null) return Optional.of(cached);
+        }
         try {
-            return jdbc.query("""
+            var resolved = jdbc.query("""
                     SELECT t.source_token_id, t.principal_id, COALESCE(t.display_name, p.display_name) AS display_name,
                            t.scope_json, t.expires_at
                       FROM rcm_oauth_access_token t
@@ -127,6 +143,10 @@ public final class McpOAuthService {
                     rs.getString("principal_id"), rs.getString("source_token_id"), rs.getString("display_name"),
                     parseScopes(rs.getString("scope_json")), false, rs.getTimestamp("expires_at").toInstant()))
                     .stream().findFirst();
+            if (liveState != null && resolved.isPresent()) {
+                liveState.putCachedTokenPrincipal("oauth", hash, resolved.get());
+            }
+            return resolved;
         } catch (DataAccessException | NullPointerException ignored) {
             return Optional.empty();
         }
@@ -324,6 +344,7 @@ public final class McpOAuthService {
         codes.entrySet().removeIf(entry -> clientId.equals(entry.getValue().clientId()));
         accessTokens.entrySet().removeIf(entry -> clientId.equals(entry.getValue().clientId()));
         refreshTokens.entrySet().removeIf(entry -> clientId.equals(entry.getValue().clientId()));
+        if (liveState != null) liveState.bumpAuthEpoch();
     }
 
     private TokenResponse issueDatabaseTokens(AuthorizationCode code) {

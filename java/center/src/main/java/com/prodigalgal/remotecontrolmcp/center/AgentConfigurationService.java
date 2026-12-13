@@ -27,27 +27,47 @@ final class AgentConfigurationService {
 
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transactions;
+    private final ValkeyAgentLiveStateStore liveState;
     private final Map<String, AgentConfigUpdate> memory = new ConcurrentHashMap<>();
     private final Map<String, ArrayDeque<AgentConfigUpdate>> memoryHistory = new ConcurrentHashMap<>();
     private final AtomicBoolean memoryGlobalTelemetryEnabled = new AtomicBoolean(true);
 
     @Autowired
     AgentConfigurationService(ObjectProvider<JdbcTemplate> jdbcProvider,
+                              ObjectProvider<TransactionTemplate> transactionProvider,
+                              ObjectProvider<ValkeyAgentLiveStateStore> liveStateProvider) {
+        this(jdbcProvider.getIfAvailable(), transactionProvider.getIfAvailable(),
+                liveStateProvider == null ? null : liveStateProvider.getIfAvailable());
+    }
+
+    AgentConfigurationService(ObjectProvider<JdbcTemplate> jdbcProvider,
                               ObjectProvider<TransactionTemplate> transactionProvider) {
-        this(jdbcProvider.getIfAvailable(), transactionProvider.getIfAvailable());
+        this(jdbcProvider.getIfAvailable(), transactionProvider.getIfAvailable(), null);
     }
 
     AgentConfigurationService(JdbcTemplate jdbc, TransactionTemplate transactions) {
+        this(jdbc, transactions, null);
+    }
+
+    AgentConfigurationService(JdbcTemplate jdbc, TransactionTemplate transactions,
+                              ValkeyAgentLiveStateStore liveState) {
         this.jdbc = jdbc;
         this.transactions = transactions;
+        this.liveState = liveState;
     }
 
     boolean globalTelemetryEnabled() {
         if (jdbc == null) return memoryGlobalTelemetryEnabled.get();
+        if (liveState != null && liveState.isAvailable()) {
+            var cached = liveState.getGlobalTelemetryEnabled();
+            if (cached != null) return cached;
+        }
         var value = jdbc.query("SELECT setting_value FROM rcm_center_setting WHERE setting_key = ?",
                 ps -> ps.setString(1, SETTING_TELEMETRY_ENABLED),
                 rs -> rs.next() ? rs.getString("setting_value") : null);
-        return value == null || !"false".equalsIgnoreCase(value.trim());
+        var enabled = value == null || !"false".equalsIgnoreCase(value.trim());
+        if (liveState != null) liveState.putGlobalTelemetryEnabled(enabled);
+        return enabled;
     }
 
     boolean setGlobalTelemetryEnabled(boolean enabled) {
@@ -62,6 +82,7 @@ final class AgentConfigurationService {
                     SET setting_value = EXCLUDED.setting_value,
                         updated_at = CURRENT_TIMESTAMP
                 """, SETTING_TELEMETRY_ENABLED, Boolean.toString(enabled));
+        if (liveState != null) liveState.putGlobalTelemetryEnabled(enabled);
         return enabled;
     }
 
@@ -125,7 +146,9 @@ final class AgentConfigurationService {
                     next.generation(), json, normalized);
             return next;
         };
-        return transactions == null ? operation.get() : transactions.execute(status -> operation.get());
+        var persisted = transactions == null ? operation.get() : transactions.execute(status -> operation.get());
+        if (liveState != null) liveState.invalidateAgentAuth(normalized);
+        return persisted;
     }
 
     /**
@@ -175,7 +198,9 @@ final class AgentConfigurationService {
                     next.generation(), json, normalized);
             return next;
         };
-        return transactions == null ? operation.get() : transactions.execute(status -> operation.get());
+        var persisted = transactions == null ? operation.get() : transactions.execute(status -> operation.get());
+        if (liveState != null) liveState.invalidateAgentAuth(normalized);
+        return persisted;
     }
 
     private void remember(String machineId, AgentConfigUpdate previous) {

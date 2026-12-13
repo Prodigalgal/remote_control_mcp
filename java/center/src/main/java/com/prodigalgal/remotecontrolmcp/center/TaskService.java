@@ -76,17 +76,31 @@ public final class TaskService {
                        ObjectProvider<ArtifactStore> artifactProvider,
                        ObjectProvider<AuditService> auditProvider,
                        ObjectProvider<ExecutionSessionService> sessionProvider,
-                       ObjectProvider<McpQuotaService> quotaProvider) {
+                       ObjectProvider<McpQuotaService> quotaProvider,
+                       ObjectProvider<ValkeyTaskOutputBuffer> outputBufferProvider) {
         this.agents = agents;
         var jdbc = jdbcProvider.getIfAvailable();
         var artifactStore = artifactProvider.getIfAvailable();
         this.quota = quotaProvider == null ? null : quotaProvider.getIfAvailable();
+        var outputBuffer = outputBufferProvider == null ? null : outputBufferProvider.getIfAvailable();
         this.jdbcStore = jdbc == null ? null : new JdbcTaskStore(jdbc, transactionProvider.getIfAvailable(),
-                artifactStore == null ? new InMemoryArtifactStore() : artifactStore, this.quota);
+                artifactStore == null ? new InMemoryArtifactStore() : artifactStore, this.quota, outputBuffer);
         this.wakes = wakeProvider.getIfAvailable();
         this.taskChanges = taskChangeProvider.getIfAvailable();
         this.audit = auditProvider == null ? null : auditProvider.getIfAvailable();
         this.sessions = sessionProvider == null ? null : sessionProvider.getIfAvailable();
+    }
+
+    public TaskService(AgentRegistry agents, ObjectProvider<JdbcTemplate> jdbcProvider,
+                       ObjectProvider<TransactionTemplate> transactionProvider,
+                       ObjectProvider<AgentWakeRegistry> wakeProvider,
+                       ObjectProvider<TaskChangeRegistry> taskChangeProvider,
+                       ObjectProvider<ArtifactStore> artifactProvider,
+                       ObjectProvider<AuditService> auditProvider,
+                       ObjectProvider<ExecutionSessionService> sessionProvider,
+                       ObjectProvider<McpQuotaService> quotaProvider) {
+        this(agents, jdbcProvider, transactionProvider, wakeProvider, taskChangeProvider,
+                artifactProvider, auditProvider, sessionProvider, quotaProvider, null);
     }
 
     TaskService(AgentRegistry agents) {

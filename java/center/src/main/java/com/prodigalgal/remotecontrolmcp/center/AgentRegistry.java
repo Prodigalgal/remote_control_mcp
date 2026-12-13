@@ -45,34 +45,46 @@ public final class AgentRegistry {
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transactions;
     private final TaskChangeRegistry changes;
+    private final ValkeyAgentLiveStateStore liveState;
     private final SecureRandom random = new SecureRandom();
     private final Map<String, RegisteredAgent> agents = new ConcurrentHashMap<>();
 
     @Autowired
     public AgentRegistry(CenterTokenConfig tokens, ObjectProvider<JdbcTemplate> jdbcProvider,
                          EnrollmentTokenService enrollments, ObjectProvider<TransactionTemplate> transactionProvider,
+                         ObjectProvider<TaskChangeRegistry> changeProvider,
+                         ObjectProvider<ValkeyAgentLiveStateStore> liveStateProvider) {
+        this(tokens, jdbcProvider.getIfAvailable(), enrollments, transactionProvider.getIfAvailable(),
+                changeProvider == null ? null : changeProvider.getIfAvailable(),
+                liveStateProvider == null ? null : liveStateProvider.getIfAvailable());
+    }
+
+    public AgentRegistry(CenterTokenConfig tokens, ObjectProvider<JdbcTemplate> jdbcProvider,
+                         EnrollmentTokenService enrollments, ObjectProvider<TransactionTemplate> transactionProvider,
                          ObjectProvider<TaskChangeRegistry> changeProvider) {
         this(tokens, jdbcProvider.getIfAvailable(), enrollments, transactionProvider.getIfAvailable(),
-                changeProvider == null ? null : changeProvider.getIfAvailable());
+                changeProvider == null ? null : changeProvider.getIfAvailable(), null);
     }
 
     /** Construction overload used by focused registry tests. */
     public AgentRegistry(CenterTokenConfig tokens, ObjectProvider<JdbcTemplate> jdbcProvider,
                          EnrollmentTokenService enrollments, ObjectProvider<TransactionTemplate> transactionProvider) {
-        this(tokens, jdbcProvider.getIfAvailable(), enrollments, transactionProvider.getIfAvailable(), null);
+        this(tokens, jdbcProvider.getIfAvailable(), enrollments, transactionProvider.getIfAvailable(), null, null);
     }
 
     private AgentRegistry(CenterTokenConfig tokens, JdbcTemplate jdbc, EnrollmentTokenService enrollments,
-                          TransactionTemplate transactions, TaskChangeRegistry changes) {
+                          TransactionTemplate transactions, TaskChangeRegistry changes,
+                          ValkeyAgentLiveStateStore liveState) {
         this.tokens = tokens;
         this.jdbc = jdbc;
         this.enrollments = enrollments;
         this.transactions = transactions;
         this.changes = changes;
+        this.liveState = liveState;
     }
 
     private AgentRegistry(String enrollmentToken) {
-        this(new CenterTokenConfig(), (JdbcTemplate) null, EnrollmentTokenService.forTest(enrollmentToken), null, null);
+        this(new CenterTokenConfig(), (JdbcTemplate) null, EnrollmentTokenService.forTest(enrollmentToken), null, null, null);
     }
 
     public static AgentRegistry forTest(String enrollmentToken) {
@@ -80,7 +92,11 @@ public final class AgentRegistry {
     }
 
     static AgentRegistry forTest(String enrollmentToken, JdbcTemplate jdbc) {
-        return new AgentRegistry(new CenterTokenConfig(), jdbc, EnrollmentTokenService.forTest(enrollmentToken), null, null);
+        return new AgentRegistry(new CenterTokenConfig(), jdbc, EnrollmentTokenService.forTest(enrollmentToken), null, null, null);
+    }
+
+    static AgentRegistry forTest(String enrollmentToken, JdbcTemplate jdbc, ValkeyAgentLiveStateStore liveState) {
+        return new AgentRegistry(new CenterTokenConfig(), jdbc, EnrollmentTokenService.forTest(enrollmentToken), null, null, liveState);
     }
 
     public RegisterResponse register(RegisterRequest request, String enrollmentToken) {
@@ -165,6 +181,7 @@ public final class AgentRegistry {
                 };
                 machineId = transactions == null ? recover.get() : transactions.execute(status -> recover.get());
             }
+            if (liveState != null) liveState.invalidateAgentAuth(machineId);
             var result = new RegisterResponse(machineId, token);
             signalChange();
             return result;
@@ -220,6 +237,60 @@ public final class AgentRegistry {
             return new PollHeartbeatOutcome(false, null, telemetryAllowed, telemetryUpdated);
         }
 
+        var now = Instant.now();
+        // Fast path: Valkey pure-memory heartbeat + auth cache (0 PostgreSQL SELECTs & 0 UPDATEs on steady state).
+        if (liveState != null && liveState.isAvailable()) {
+            var cached = liveState.getAgentAuth(machineId);
+            if (cached != null && cached.tokenHash() != null) {
+                if (!MessageDigest.isEqual(cached.tokenHash().trim().getBytes(StandardCharsets.US_ASCII),
+                        hexHash(agentToken).getBytes(StandardCharsets.US_ASCII))) {
+                    throw new SecurityException("invalid agent credentials");
+                }
+                if (incomingMetadata != null
+                        && (!cached.name().equals(incomingMetadata.name())
+                        || !cached.hostId().equals(incomingMetadata.hostId()))) {
+                    throw new SecurityException("Agent identity metadata does not match registration");
+                }
+                var currentConfig = decodeRuntimeConfig(cached.configGeneration(), cached.runtimeConfigJson());
+                var effectiveTelemetry = telemetryAllowed
+                        && (currentConfig == null || currentConfig.effectiveTelemetryEnabled());
+                if (liveState.recordHeartbeat(machineId, now, effectiveTelemetry ? incomingTelemetry : null)) {
+                    var metadataChanged = incomingMetadata != null && !metadataMatchesCached(cached, incomingMetadata);
+                    var checkpointDue = (now.getEpochSecond() - cached.lastPgCheckpointEpochSec())
+                            >= ValkeyAgentLiveStateStore.PG_LAST_SEEN_CHECKPOINT_SECONDS;
+                    if (metadataChanged) {
+                        var capsJson = new String(JsonCodec.write(incomingMetadata.capabilities()), StandardCharsets.UTF_8);
+                        var rtJson = new String(JsonCodec.write(incomingMetadata.runtime()), StandardCharsets.UTF_8);
+                        jdbc.update("""
+                                UPDATE rcm_agent SET last_seen_at = CURRENT_TIMESTAMP,
+                                       hostname = ?, os = ?, arch = ?, version = ?,
+                                       default_cwd = ?, capabilities = CAST(? AS jsonb),
+                                       runtime_descriptor = CAST(? AS jsonb),
+                                       updated_at = CURRENT_TIMESTAMP
+                                 WHERE agent_id = ?
+                                """, incomingMetadata.hostname(), incomingMetadata.os(), incomingMetadata.arch(),
+                                incomingMetadata.version(), incomingMetadata.defaultCwd(), capsJson, rtJson, machineId);
+                        liveState.putAgentAuth(machineId, new ValkeyAgentLiveStateStore.CachedAgentAuth(
+                                cached.tokenHash(), cached.name(), cached.hostId(),
+                                incomingMetadata.hostname(), incomingMetadata.os(), incomingMetadata.arch(),
+                                incomingMetadata.version(), incomingMetadata.defaultCwd(),
+                                capsJson, rtJson, cached.configGeneration(), cached.runtimeConfigJson(),
+                                now.getEpochSecond()));
+                    } else if (checkpointDue) {
+                        jdbc.update("UPDATE rcm_agent SET last_seen_at = CURRENT_TIMESTAMP WHERE agent_id = ?", machineId);
+                        liveState.putAgentAuth(machineId, new ValkeyAgentLiveStateStore.CachedAgentAuth(
+                                cached.tokenHash(), cached.name(), cached.hostId(),
+                                cached.hostname(), cached.os(), cached.arch(), cached.version(), cached.defaultCwd(),
+                                cached.capabilitiesJson(), cached.runtimeJson(),
+                                cached.configGeneration(), cached.runtimeConfigJson(),
+                                now.getEpochSecond()));
+                    }
+                    return new PollHeartbeatOutcome(true, currentConfig, effectiveTelemetry,
+                            effectiveTelemetry && incomingTelemetry != null);
+                }
+            }
+        }
+
         var row = jdbc.query("""
                 SELECT token_hash, machine_name, host_id, hostname, os, arch, version,
                        default_cwd, capabilities::text AS capabilities_text,
@@ -261,10 +332,44 @@ public final class AgentRegistry {
         var currentConfig = decodeRuntimeConfig(row.configGeneration(), row.runtimeConfigText());
         var effectiveTelemetryEnabled = telemetryAllowed
                 && (currentConfig == null || currentConfig.effectiveTelemetryEnabled());
+        var metadataChanged = incomingMetadata != null && !metadataMatchesRow(row, incomingMetadata);
+
+        // Cache warm-up path when Valkey is online: populate auth cache + live lease and skip PG telemetry write.
+        if (liveState != null && liveState.isAvailable()
+                && liveState.recordHeartbeat(machineId, now, effectiveTelemetryEnabled ? incomingTelemetry : null)) {
+            var capsJson = incomingMetadata != null
+                    ? new String(JsonCodec.write(incomingMetadata.capabilities()), StandardCharsets.UTF_8)
+                    : row.capabilitiesText();
+            var rtJson = incomingMetadata != null
+                    ? new String(JsonCodec.write(incomingMetadata.runtime()), StandardCharsets.UTF_8)
+                    : row.runtimeText();
+            if (metadataChanged) {
+                jdbc.update("""
+                        UPDATE rcm_agent SET last_seen_at = CURRENT_TIMESTAMP,
+                               hostname = ?, os = ?, arch = ?, version = ?,
+                               default_cwd = ?, capabilities = CAST(? AS jsonb),
+                               runtime_descriptor = CAST(? AS jsonb),
+                               updated_at = CURRENT_TIMESTAMP
+                         WHERE agent_id = ?
+                        """, incomingMetadata.hostname(), incomingMetadata.os(), incomingMetadata.arch(),
+                        incomingMetadata.version(), incomingMetadata.defaultCwd(), capsJson, rtJson, machineId);
+            }
+            liveState.putAgentAuth(machineId, new ValkeyAgentLiveStateStore.CachedAgentAuth(
+                    row.tokenHash(), row.name(), row.hostId(),
+                    incomingMetadata != null ? incomingMetadata.hostname() : row.hostname(),
+                    incomingMetadata != null ? incomingMetadata.os() : row.os(),
+                    incomingMetadata != null ? incomingMetadata.arch() : row.arch(),
+                    incomingMetadata != null ? incomingMetadata.version() : row.version(),
+                    incomingMetadata != null ? incomingMetadata.defaultCwd() : row.defaultCwd(),
+                    capsJson, rtJson, row.configGeneration(), row.runtimeConfigText(),
+                    now.getEpochSecond()));
+            return new PollHeartbeatOutcome(true, currentConfig, effectiveTelemetryEnabled,
+                    effectiveTelemetryEnabled && incomingTelemetry != null);
+        }
+
         var telemetryChanged = effectiveTelemetryEnabled
                 && incomingTelemetry != null
                 && !sameTelemetrySampledAt(row.lastTelemetrySampledAt(), incomingTelemetry.sampledAt());
-        var metadataChanged = incomingMetadata != null && !metadataMatchesRow(row, incomingMetadata);
 
         if (!metadataChanged && !telemetryChanged) {
             jdbc.update("UPDATE rcm_agent SET last_seen_at = CURRENT_TIMESTAMP WHERE agent_id = ?", machineId);
@@ -317,21 +422,33 @@ public final class AgentRegistry {
         }
     }
 
+    private static boolean metadataMatchesCached(ValkeyAgentLiveStateStore.CachedAgentAuth cached, AgentMetadata metadata) {
+        return metadataMatchesFields(cached.hostname(), cached.os(), cached.arch(), cached.version(),
+                cached.defaultCwd(), cached.capabilitiesJson(), cached.runtimeJson(), metadata);
+    }
+
     private static boolean metadataMatchesRow(HeartbeatRow row, AgentMetadata metadata) {
-        if (!java.util.Objects.equals(row.hostname(), metadata.hostname())
-                || !java.util.Objects.equals(row.os(), metadata.os())
-                || !java.util.Objects.equals(row.arch(), metadata.arch())
-                || !java.util.Objects.equals(row.version(), metadata.version())
-                || !java.util.Objects.equals(row.defaultCwd(), metadata.defaultCwd())) {
+        return metadataMatchesFields(row.hostname(), row.os(), row.arch(), row.version(),
+                row.defaultCwd(), row.capabilitiesText(), row.runtimeText(), metadata);
+    }
+
+    private static boolean metadataMatchesFields(String hostname, String os, String arch, String version,
+                                                 String defaultCwd, String capabilitiesJson, String runtimeJson,
+                                                 AgentMetadata metadata) {
+        if (!java.util.Objects.equals(hostname, metadata.hostname())
+                || !java.util.Objects.equals(os, metadata.os())
+                || !java.util.Objects.equals(arch, metadata.arch())
+                || !java.util.Objects.equals(version, metadata.version())
+                || !java.util.Objects.equals(defaultCwd, metadata.defaultCwd())) {
             return false;
         }
         try {
-            var storedCaps = row.capabilitiesText() == null || row.capabilitiesText().isBlank()
+            var storedCaps = capabilitiesJson == null || capabilitiesJson.isBlank()
                     ? List.<String>of()
-                    : Arrays.asList(JsonCodec.read(row.capabilitiesText().getBytes(StandardCharsets.UTF_8), String[].class));
+                    : Arrays.asList(JsonCodec.read(capabilitiesJson.getBytes(StandardCharsets.UTF_8), String[].class));
             if (!storedCaps.equals(metadata.capabilities())) return false;
-            if (row.runtimeText() == null || row.runtimeText().isBlank()) return false;
-            var storedRuntime = JsonCodec.read(row.runtimeText().getBytes(StandardCharsets.UTF_8), AgentRuntimeDescriptor.class);
+            if (runtimeJson == null || runtimeJson.isBlank()) return false;
+            var storedRuntime = JsonCodec.read(runtimeJson.getBytes(StandardCharsets.UTF_8), AgentRuntimeDescriptor.class);
             return storedRuntime.equals(metadata.runtime());
         } catch (RuntimeException ignored) {
             return false;
@@ -384,6 +501,13 @@ public final class AgentRegistry {
             var agent = agents.get(machineId);
             return agent != null && MessageDigest.isEqual(agent.tokenHash(), hash(agentToken));
         }
+        if (liveState != null && liveState.isAvailable()) {
+            var cached = liveState.getAgentAuth(machineId);
+            if (cached != null && cached.tokenHash() != null) {
+                return MessageDigest.isEqual(cached.tokenHash().trim().getBytes(StandardCharsets.US_ASCII),
+                        hexHash(agentToken).getBytes(StandardCharsets.US_ASCII));
+            }
+        }
         var storedHash = storedTokenHash(machineId);
         return storedHash != null && MessageDigest.isEqual(storedHash.trim().getBytes(StandardCharsets.US_ASCII), hexHash(agentToken).getBytes(StandardCharsets.US_ASCII));
     }
@@ -392,17 +516,18 @@ public final class AgentRegistry {
         if (machineId == null || machineId.isBlank()) {
             return Optional.empty();
         }
+        var reference = now == null ? Instant.now() : now;
         if (jdbc == null) {
             var agent = agents.get(machineId);
-            return agent == null ? Optional.empty() : Optional.of(agent.view(machineId, now));
+            return agent == null ? Optional.empty() : Optional.of(agent.view(machineId, reference));
         }
         var rows = jdbc.query("""
                 SELECT agent_id, machine_name, host_id, hostname, os, arch, version,
                        default_cwd, capabilities, runtime_descriptor, tags_json, description,
                        telemetry_json, created_at, last_seen_at
                   FROM rcm_agent WHERE agent_id = ?
-                """, ps -> ps.setString(1, machineId), (rs, rowNum) -> machineView(rs, now));
-        return rows.stream().findFirst();
+                """, ps -> ps.setString(1, machineId), (rs, rowNum) -> machineView(rs, reference));
+        return applyLiveOverlays(rows, reference).stream().findFirst();
     }
 
     /** Update operator-owned semantic tags and description for AI routing and Console display. */
@@ -483,7 +608,8 @@ public final class AgentRegistry {
             }
             return List.copyOf(result.subList(offset, Math.min(result.size(), offset + limit)));
         }
-        return List.copyOf(jdbc.query("""
+        var reference = now == null ? Instant.now() : now;
+        var rows = jdbc.query("""
                 SELECT agent_id, machine_name, host_id, hostname, os, arch, version,
                        default_cwd, capabilities, runtime_descriptor, tags_json, description,
                        telemetry_json, created_at, last_seen_at
@@ -491,7 +617,33 @@ public final class AgentRegistry {
                 """, ps -> {
                     ps.setInt(1, offset);
                     ps.setInt(2, limit);
-                }, (rs, rowNum) -> machineView(rs, now)));
+                }, (rs, rowNum) -> machineView(rs, reference));
+        return applyLiveOverlays(rows, reference);
+    }
+
+    private List<MachineView> applyLiveOverlays(List<MachineView> rows, Instant now) {
+        if (rows == null || rows.isEmpty() || liveState == null || !liveState.isAvailable()) {
+            return rows == null ? List.of() : List.copyOf(rows);
+        }
+        var overlays = liveState.getLiveOverlays(rows.stream().map(MachineView::id).toList());
+        if (overlays.isEmpty()) return List.copyOf(rows);
+        var cutoff = now.minusSeconds(45);
+        var merged = new ArrayList<MachineView>(rows.size());
+        for (var row : rows) {
+            var overlay = overlays.get(row.id());
+            if (overlay == null) {
+                merged.add(row);
+                continue;
+            }
+            var bestLastSeen = row.lastSeen();
+            if (overlay.lastSeenAt() != null && (bestLastSeen == null || overlay.lastSeenAt().isAfter(bestLastSeen))) {
+                bestLastSeen = overlay.lastSeenAt();
+            }
+            var online = overlay.leasePresent() || (bestLastSeen != null && cutoff.isBefore(bestLastSeen));
+            var telemetry = overlay.telemetry() != null ? overlay.telemetry() : row.telemetry();
+            merged.add(row.withLiveOverlay(bestLastSeen, online, telemetry));
+        }
+        return List.copyOf(merged);
     }
 
     /**
@@ -596,6 +748,9 @@ public final class AgentRegistry {
             return Math.toIntExact(agents.values().stream()
                     .filter(agent -> agent.lastSeen != null && !agent.lastSeen.isBefore(cutoff))
                     .count());
+        }
+        if (liveState != null && liveState.isAvailable()) {
+            return Math.toIntExact(listAllMachines(reference).stream().filter(MachineView::online).count());
         }
         var count = jdbc.queryForObject(
                 "SELECT COUNT(*) FROM rcm_agent WHERE last_seen_at >= ?",

@@ -58,6 +58,7 @@ public final class OAuthClientService {
     private final CenterOAuthConfig config;
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transactions;
+    private final ValkeyAgentLiveStateStore liveState;
     private final Map<String, StoredClient> memoryClients = new ConcurrentHashMap<>();
     private final AtomicReference<Boolean> memoryDcrOverride = new AtomicReference<>();
     private final Map<String, Deque<Instant>> dcrRateBuckets = new ConcurrentHashMap<>();
@@ -65,20 +66,34 @@ public final class OAuthClientService {
     @org.springframework.beans.factory.annotation.Autowired
     public OAuthClientService(CenterOAuthConfig config,
                               ObjectProvider<JdbcTemplate> jdbcProvider,
-                              ObjectProvider<TransactionTemplate> transactionProvider) {
+                              ObjectProvider<TransactionTemplate> transactionProvider,
+                              ObjectProvider<ValkeyAgentLiveStateStore> liveStateProvider) {
         this(config,
                 jdbcProvider == null ? null : jdbcProvider.getIfAvailable(),
-                transactionProvider == null ? null : transactionProvider.getIfAvailable());
+                transactionProvider == null ? null : transactionProvider.getIfAvailable(),
+                liveStateProvider == null ? null : liveStateProvider.getIfAvailable());
+    }
+
+    public OAuthClientService(CenterOAuthConfig config,
+                              ObjectProvider<JdbcTemplate> jdbcProvider,
+                              ObjectProvider<TransactionTemplate> transactionProvider) {
+        this(config, jdbcProvider, transactionProvider, null);
     }
 
     OAuthClientService(CenterOAuthConfig config) {
-        this(config, (JdbcTemplate) null, (TransactionTemplate) null);
+        this(config, (JdbcTemplate) null, (TransactionTemplate) null, null);
     }
 
     OAuthClientService(CenterOAuthConfig config, JdbcTemplate jdbc, TransactionTemplate transactions) {
+        this(config, jdbc, transactions, null);
+    }
+
+    OAuthClientService(CenterOAuthConfig config, JdbcTemplate jdbc, TransactionTemplate transactions,
+                       ValkeyAgentLiveStateStore liveState) {
         this.config = config;
         this.jdbc = jdbc;
         this.transactions = transactions;
+        this.liveState = liveState;
     }
 
     /** True when RFC 7591 Dynamic Client Registration is currently enabled. */
@@ -504,6 +519,7 @@ public final class OAuthClientService {
                    SET consumed_at = CURRENT_TIMESTAMP
                  WHERE client_id = ? AND consumed_at IS NULL
                 """, clientId);
+        if (liveState != null) liveState.bumpAuthEpoch();
     }
 
     private Optional<StoredClient> loadStoredOrEmpty(String clientId) {

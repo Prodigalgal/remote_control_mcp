@@ -48,17 +48,27 @@ public final class AgentWakeRegistry implements AutoCloseable {
     private final ExecutorService sender = Executors.newVirtualThreadPerTaskExecutor();
     private final ExecutorService database = Executors.newVirtualThreadPerTaskExecutor();
     private final DataSource dataSource;
+    private final ValkeyRespClient valkey;
     private final String instanceId = UUID.randomUUID().toString();
     private final Set<String> pendingDatabaseSignals = ConcurrentHashMap.newKeySet();
     private final AtomicInteger sessionCount = new AtomicInteger();
     private final AtomicReference<Connection> listenerConnection = new AtomicReference<>();
     private final AtomicBoolean closed = new AtomicBoolean();
 
-    public AgentWakeRegistry(ObjectProvider<DataSource> dataSourceProvider) {
+    @org.springframework.beans.factory.annotation.Autowired
+    public AgentWakeRegistry(ObjectProvider<DataSource> dataSourceProvider,
+                             ObjectProvider<ValkeyRespClient> valkeyProvider) {
         this.dataSource = dataSourceProvider == null ? null : dataSourceProvider.getIfAvailable();
-        if (this.dataSource != null) {
+        this.valkey = valkeyProvider == null ? null : valkeyProvider.getIfAvailable();
+        if (this.valkey != null && this.valkey.isEnabled()) {
+            this.valkey.subscribe(this.valkey.config().key("pub:agent_wake"), this::dispatchNotification);
+        } else if (this.dataSource != null) {
             database.execute(this::listenLoop);
         }
+    }
+
+    public AgentWakeRegistry(ObjectProvider<DataSource> dataSourceProvider) {
+        this(dataSourceProvider, null);
     }
 
     public boolean register(String machineId, WebSocketSession session) {
@@ -138,7 +148,8 @@ public final class AgentWakeRegistry implements AutoCloseable {
         if (machineId == null || machineId.isBlank()) return;
         var normalized = machineId.trim();
         signalLocal(normalized);
-        if (dataSource == null || closed.get() || !pendingDatabaseSignals.add(normalized)) return;
+        var hasValkey = valkey != null && valkey.isEnabled();
+        if ((!hasValkey && dataSource == null) || closed.get() || !pendingDatabaseSignals.add(normalized)) return;
         database.execute(() -> {
             try {
                 publish(normalized);
@@ -151,7 +162,8 @@ public final class AgentWakeRegistry implements AutoCloseable {
     /** Wake every connected Agent session across this replica and peer replicas. */
     public void signalAll() {
         signalAllLocal();
-        if (dataSource == null || closed.get() || !pendingDatabaseSignals.add("*")) return;
+        var hasValkey = valkey != null && valkey.isEnabled();
+        if ((!hasValkey && dataSource == null) || closed.get() || !pendingDatabaseSignals.add("*")) return;
         database.execute(() -> {
             try {
                 publish("*");
@@ -219,13 +231,19 @@ public final class AgentWakeRegistry implements AutoCloseable {
     }
 
     private void publish(String machineId) {
+        var payload = instanceId + "|" + machineId;
+        if (valkey != null && valkey.isEnabled()
+                && valkey.publish(valkey.config().key("pub:agent_wake"), payload)) {
+            return;
+        }
+        if (dataSource == null) return;
         // pg_notify is deliberately best-effort. A transient database outage
         // must not make task creation fail; the Agent's HTTPS poll remains the
         // correctness path and will observe the queued row.
         try (var connection = dataSource.getConnection();
              var statement = connection.prepareStatement("SELECT pg_notify(?, ?)")) {
             statement.setString(1, CHANNEL);
-            statement.setString(2, instanceId + "|" + machineId);
+            statement.setString(2, payload);
             statement.execute();
         } catch (SQLException | RuntimeException exception) {
             LOG.log(Level.FINE, "could not publish cross-replica Agent wake hint", exception);

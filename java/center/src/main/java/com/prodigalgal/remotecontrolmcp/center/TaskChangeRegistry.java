@@ -45,6 +45,7 @@ public final class TaskChangeRegistry implements AutoCloseable {
     private static final int NOTIFICATION_WAIT_MILLIS = 30_000;
 
     private final DataSource dataSource;
+    private final ValkeyRespClient valkey;
     private final ExecutorService database = Executors.newVirtualThreadPerTaskExecutor();
     private final ChangeState global = new ChangeState();
     private final Map<String, ChangeState> taskStates = new ConcurrentHashMap<>();
@@ -55,11 +56,20 @@ public final class TaskChangeRegistry implements AutoCloseable {
     private final AtomicBoolean closed = new AtomicBoolean();
     private final String instanceId = UUID.randomUUID().toString();
 
-    public TaskChangeRegistry(ObjectProvider<DataSource> dataSourceProvider) {
+    @org.springframework.beans.factory.annotation.Autowired
+    public TaskChangeRegistry(ObjectProvider<DataSource> dataSourceProvider,
+                              ObjectProvider<ValkeyRespClient> valkeyProvider) {
         this.dataSource = dataSourceProvider == null ? null : dataSourceProvider.getIfAvailable();
-        if (this.dataSource != null) {
+        this.valkey = valkeyProvider == null ? null : valkeyProvider.getIfAvailable();
+        if (this.valkey != null && this.valkey.isEnabled()) {
+            this.valkey.subscribe(this.valkey.config().key("pub:task_change"), this::dispatchNotification);
+        } else if (this.dataSource != null) {
             database.execute(this::listenLoop);
         }
+    }
+
+    public TaskChangeRegistry(ObjectProvider<DataSource> dataSourceProvider) {
+        this(dataSourceProvider, null);
     }
 
     /** Current global control-plane sequence, used by the admin console. */
@@ -173,7 +183,8 @@ public final class TaskChangeRegistry implements AutoCloseable {
     }
 
     private void enqueue(String payload) {
-        if (dataSource == null || closed.get() || payload == null || payload.isBlank()) return;
+        var hasValkey = valkey != null && valkey.isEnabled();
+        if ((!hasValkey && dataSource == null) || closed.get() || payload == null || payload.isBlank()) return;
         pendingPayloads.add(payload);
         if (publishing.compareAndSet(false, true)) database.execute(this::publishPending);
     }
@@ -198,12 +209,18 @@ public final class TaskChangeRegistry implements AutoCloseable {
     }
 
     private void publish(List<String> payloads) {
+        var message = instanceId + "|" + String.join(",", payloads);
+        if (valkey != null && valkey.isEnabled()
+                && valkey.publish(valkey.config().key("pub:task_change"), message)) {
+            return;
+        }
+        if (dataSource == null) return;
         // Notification loss is safe: TaskService re-reads the row and has a
         // deadline-based result when this best-effort hint is unavailable.
         try (var connection = dataSource.getConnection();
              var statement = connection.prepareStatement("SELECT pg_notify(?, ?)")) {
             statement.setString(1, CHANNEL);
-            statement.setString(2, instanceId + "|" + String.join(",", payloads));
+            statement.setString(2, message);
             statement.execute();
         } catch (SQLException | RuntimeException exception) {
             LOG.log(Level.FINE, "could not publish cross-replica task change hint", exception);

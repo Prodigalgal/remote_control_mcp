@@ -39,22 +39,32 @@ public final class GeminiOAuthClientService {
     private final CenterOAuthConfig config;
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transactions;
+    private final ValkeyAgentLiveStateStore liveState;
     private final AtomicReference<StoredClient> memoryClient = new AtomicReference<>();
     private final Object memoryLock = new Object();
 
     @org.springframework.beans.factory.annotation.Autowired
     public GeminiOAuthClientService(CenterOAuthConfig config,
                                     ObjectProvider<JdbcTemplate> jdbcProvider,
-                                    ObjectProvider<TransactionTemplate> transactionProvider) {
+                                    ObjectProvider<TransactionTemplate> transactionProvider,
+                                    ObjectProvider<ValkeyAgentLiveStateStore> liveStateProvider) {
         this.config = config;
         this.jdbc = jdbcProvider == null ? null : jdbcProvider.getIfAvailable();
         this.transactions = transactionProvider == null ? null : transactionProvider.getIfAvailable();
+        this.liveState = liveStateProvider == null ? null : liveStateProvider.getIfAvailable();
+    }
+
+    public GeminiOAuthClientService(CenterOAuthConfig config,
+                                    ObjectProvider<JdbcTemplate> jdbcProvider,
+                                    ObjectProvider<TransactionTemplate> transactionProvider) {
+        this(config, jdbcProvider, transactionProvider, null);
     }
 
     GeminiOAuthClientService(CenterOAuthConfig config) {
         this.config = config;
         this.jdbc = null;
         this.transactions = null;
+        this.liveState = null;
     }
 
     /** True when either Console-managed or env-configured Gemini OAuth is active. */
@@ -181,7 +191,7 @@ public final class GeminiOAuthClientService {
      */
     public Optional<String> disable() {
         if (jdbc != null && transactions != null) {
-            return transactions.execute(status -> {
+            var disabled = transactions.execute(status -> {
                 var existing = loadFromDatabase(true);
                 if (existing.isEmpty()) return Optional.<String>empty();
                 var clientId = existing.get().clientId();
@@ -203,6 +213,10 @@ public final class GeminiOAuthClientService {
                         """, clientId);
                 return Optional.of(clientId);
             });
+            if (disabled.isPresent() && liveState != null) {
+                liveState.bumpAuthEpoch();
+            }
+            return disabled;
         }
         synchronized (memoryLock) {
             var previous = memoryClient.getAndSet(null);
