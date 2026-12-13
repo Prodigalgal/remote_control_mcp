@@ -44,4 +44,12 @@ public record PollRequest(
         return telemetry == null ? this
                 : new PollRequest(runningTaskIds, availableSlots, availableCapabilities, metadata, configGeneration, null);
     }
+
+    /** Downgrade telemetry to v1 6-field baseline when talking to Center v0.1.59. */
+    public PollRequest withV1Telemetry() {
+        if (telemetry == null) return this;
+        var downgraded = telemetry.v1Only();
+        return downgraded == telemetry ? this
+                : new PollRequest(runningTaskIds, availableSlots, availableCapabilities, metadata, configGeneration, downgraded);
+    }
 }

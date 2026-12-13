@@ -25,6 +25,9 @@ graalvmNative {
             imageName.set("rcm-updater")
             buildArgs.add("-march=$nativeMarch")
             buildArgs.add("-Os")
+            buildArgs.add("-R:MinHeapSize=8m")
+            buildArgs.add("-R:MaxHeapSize=64m")
+            buildArgs.add("-R:MaxNewSize=12m")
         }
     }
 }

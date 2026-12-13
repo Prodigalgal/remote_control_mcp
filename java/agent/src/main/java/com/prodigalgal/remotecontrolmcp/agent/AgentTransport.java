@@ -45,6 +45,16 @@ public interface AgentTransport {
         return "https";
     }
 
+    /** Whether Center currently permits telemetry reporting (can be toggled remotely without restart). */
+    default boolean remoteTelemetryEnabled() {
+        return true;
+    }
+
+    /** Last measured non-blocking HTTPS poll round-trip latency in milliseconds, if known. */
+    default Integer lastPollRttMs() {
+        return null;
+    }
+
     void updateState(String machineId, String token, String taskId, int attempt,
                      TaskUpdateRequest request) throws IOException, InterruptedException;
 

@@ -84,6 +84,7 @@ import org.springframework.aot.hint.annotation.RegisterReflectionForBinding;
         McpSchema.PaginatedResult.class,
         ArtifactRequest.class, ArtifactResponse.class, AgentMetadata.class, AgentRuntimeDescriptor.class,
         AgentTelemetry.class, com.prodigalgal.remotecontrolmcp.protocol.AgentUserContext.class,
+        AdminController.UpdateTelemetrySettingsRequest.class,
         com.prodigalgal.remotecontrolmcp.protocol.ExecutionContract.class,
         com.prodigalgal.remotecontrolmcp.protocol.ExecutionContract.Budget.class,
         AgentConfigUpdate.class,
@@ -2545,6 +2546,13 @@ public class McpConfiguration {
         if (telemetry.diskFreeBytes() != null) {
             var freeGb = telemetry.diskFreeBytes() / (1024.0 * 1024.0 * 1024.0);
             result.put("disk_free_gb", Math.round(freeGb * 10.0) / 10.0);
+        }
+        if (telemetry.agentRssBytes() != null) {
+            var rssMb = telemetry.agentRssBytes() / (1024.0 * 1024.0);
+            result.put("agent_rss_mb", Math.round(rssMb * 10.0) / 10.0);
+        }
+        if (telemetry.wakeTransport() != null) {
+            result.put("wake", "websocket".equals(telemetry.wakeTransport()) ? "ws" : "lp");
         }
         return result;
     }

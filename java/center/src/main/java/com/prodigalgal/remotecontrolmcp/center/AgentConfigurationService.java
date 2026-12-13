@@ -6,6 +6,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -13,21 +14,22 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
- * Stores and versions non-secret Agent runtime settings. The memory adapter
- * keeps protocol tests independent of PostgreSQL; production uses the
- * Liquibase-added columns on rcm_agent and updates them under a row lock. A
- * process selects one adapter and never mirrors settings into both stores.
+ * Stores and versions non-secret Agent runtime settings and fleet-wide Center
+ * telemetry controls. Production persists both in PostgreSQL so every replica
+ * serves consistent switches immediately without restart.
  */
 @Service
 final class AgentConfigurationService {
     static final long DEFAULT_POLL_INTERVAL_MS = 5000L;
     static final int DEFAULT_MAX_CONCURRENCY = 1;
     private static final int MAX_HISTORY = 16;
+    private static final String SETTING_TELEMETRY_ENABLED = "telemetry.enabled";
 
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transactions;
     private final Map<String, AgentConfigUpdate> memory = new ConcurrentHashMap<>();
     private final Map<String, ArrayDeque<AgentConfigUpdate>> memoryHistory = new ConcurrentHashMap<>();
+    private final AtomicBoolean memoryGlobalTelemetryEnabled = new AtomicBoolean(true);
 
     @Autowired
     AgentConfigurationService(ObjectProvider<JdbcTemplate> jdbcProvider,
@@ -38,6 +40,35 @@ final class AgentConfigurationService {
     AgentConfigurationService(JdbcTemplate jdbc, TransactionTemplate transactions) {
         this.jdbc = jdbc;
         this.transactions = transactions;
+    }
+
+    boolean globalTelemetryEnabled() {
+        if (jdbc == null) return memoryGlobalTelemetryEnabled.get();
+        var value = jdbc.query("SELECT setting_value FROM rcm_center_setting WHERE setting_key = ?",
+                ps -> ps.setString(1, SETTING_TELEMETRY_ENABLED),
+                rs -> rs.next() ? rs.getString("setting_value") : null);
+        return value == null || !"false".equalsIgnoreCase(value.trim());
+    }
+
+    boolean setGlobalTelemetryEnabled(boolean enabled) {
+        if (jdbc == null) {
+            memoryGlobalTelemetryEnabled.set(enabled);
+            return enabled;
+        }
+        jdbc.update("""
+                INSERT INTO rcm_center_setting(setting_key, setting_value, updated_at)
+                VALUES (?, ?, CURRENT_TIMESTAMP)
+                ON CONFLICT (setting_key) DO UPDATE
+                    SET setting_value = EXCLUDED.setting_value,
+                        updated_at = CURRENT_TIMESTAMP
+                """, SETTING_TELEMETRY_ENABLED, Boolean.toString(enabled));
+        return enabled;
+    }
+
+    boolean effectiveTelemetryEnabled(String machineId) {
+        if (!globalTelemetryEnabled()) return false;
+        var config = current(machineId);
+        return config == null || config.effectiveTelemetryEnabled();
     }
 
     AgentConfigUpdate current(String machineId) {
@@ -112,25 +143,33 @@ final class AgentConfigurationService {
                 var history = memoryHistory.get(normalized);
                 if (history == null || history.isEmpty()) throw new IllegalArgumentException("machine has no previous runtime configuration");
                 var previous = history.removeLast();
-                return new AgentConfigUpdate(current.generation() + 1, previous.pollIntervalMs(), previous.maxConcurrency());
+                return new AgentConfigUpdate(current.generation() + 1, previous.pollIntervalMs(),
+                        previous.maxConcurrency(), previous.telemetryEnabled(), previous.telemetryIntervalSeconds());
             });
         }
         java.util.function.Supplier<AgentConfigUpdate> operation = () -> {
             var current = currentForUpdate(normalized);
             if (current == null) throw new IllegalArgumentException("machine not found");
             var previous = jdbc.query("""
-                    SELECT config_generation, poll_interval_ms, max_concurrency
+                    SELECT config_generation, poll_interval_ms, max_concurrency,
+                           telemetry_enabled, telemetry_interval_seconds
                       FROM rcm_agent_config_history
                      WHERE agent_id = ? ORDER BY config_generation DESC LIMIT 1
                      FOR UPDATE
                     """, ps -> ps.setString(1, normalized), rs -> {
                 if (!rs.next()) return null;
-                return new HistoryEntry(rs.getLong("config_generation"), rs.getLong("poll_interval_ms"), rs.getInt("max_concurrency"));
+                var teObj = rs.getObject("telemetry_enabled");
+                var tiObj = rs.getObject("telemetry_interval_seconds");
+                return new HistoryEntry(rs.getLong("config_generation"), rs.getLong("poll_interval_ms"),
+                        rs.getInt("max_concurrency"),
+                        teObj == null ? null : (Boolean) teObj,
+                        tiObj == null ? null : ((Number) tiObj).intValue());
             });
             if (previous == null) throw new IllegalArgumentException("machine has no previous runtime configuration");
             jdbc.update("DELETE FROM rcm_agent_config_history WHERE agent_id = ? AND config_generation = ?",
                     normalized, previous.generation());
-            var next = new AgentConfigUpdate(current.generation() + 1, previous.pollIntervalMs(), previous.maxConcurrency());
+            var next = new AgentConfigUpdate(current.generation() + 1, previous.pollIntervalMs(),
+                    previous.maxConcurrency(), previous.telemetryEnabled(), previous.telemetryIntervalSeconds());
             var json = new String(JsonCodec.write(next), StandardCharsets.UTF_8);
             jdbc.update("UPDATE rcm_agent SET config_generation = ?, runtime_config = CAST(? AS jsonb), updated_at = CURRENT_TIMESTAMP WHERE agent_id = ?",
                     next.generation(), json, normalized);
@@ -151,9 +190,12 @@ final class AgentConfigurationService {
     private void rememberJdbc(String machineId, AgentConfigUpdate previous) {
         if (previous == null || previous.generation() <= 0) return;
         jdbc.update("""
-                INSERT INTO rcm_agent_config_history(agent_id, config_generation, poll_interval_ms, max_concurrency)
-                VALUES (?, ?, ?, ?) ON CONFLICT (agent_id, config_generation) DO NOTHING
-                """, machineId, previous.generation(), previous.pollIntervalMs(), previous.maxConcurrency());
+                INSERT INTO rcm_agent_config_history(
+                    agent_id, config_generation, poll_interval_ms, max_concurrency,
+                    telemetry_enabled, telemetry_interval_seconds)
+                VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (agent_id, config_generation) DO NOTHING
+                """, machineId, previous.generation(), previous.pollIntervalMs(), previous.maxConcurrency(),
+                previous.telemetryEnabled(), previous.telemetryIntervalSeconds());
         jdbc.update("""
                 DELETE FROM rcm_agent_config_history
                  WHERE agent_id = ? AND config_generation < ?
@@ -186,8 +228,14 @@ final class AgentConfigurationService {
         var concurrency = request.maxConcurrency() == null
                 ? previous == null || previous.generation() == 0 ? DEFAULT_MAX_CONCURRENCY : previous.maxConcurrency()
                 : request.maxConcurrency();
+        var telemetryEnabled = request.telemetryEnabled() != null
+                ? request.telemetryEnabled()
+                : (previous == null ? null : previous.telemetryEnabled());
+        var telemetryInterval = request.telemetryIntervalSeconds() != null
+                ? request.telemetryIntervalSeconds()
+                : (previous == null ? null : previous.telemetryIntervalSeconds());
         var generation = previous == null ? 1L : Math.max(0L, previous.generation()) + 1L;
-        return new AgentConfigUpdate(generation, poll, concurrency);
+        return new AgentConfigUpdate(generation, poll, concurrency, telemetryEnabled, telemetryInterval);
     }
 
     private static AgentConfigUpdate defaultConfig(long generation) {
@@ -205,6 +253,7 @@ final class AgentConfigurationService {
         }
     }
 
-    private record HistoryEntry(long generation, long pollIntervalMs, int maxConcurrency) {
+    private record HistoryEntry(long generation, long pollIntervalMs, int maxConcurrency,
+                                Boolean telemetryEnabled, Integer telemetryIntervalSeconds) {
     }
 }

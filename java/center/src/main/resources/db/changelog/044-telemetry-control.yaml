@@ -1,0 +1,38 @@
+databaseChangeLog:
+  - changeSet:
+      id: 044-telemetry-control
+      author: remote-control-mcp
+      changes:
+        - addColumn:
+            tableName: rcm_agent_config_history
+            columns:
+              - column:
+                  name: telemetry_enabled
+                  type: boolean
+                  constraints:
+                    nullable: true
+              - column:
+                  name: telemetry_interval_seconds
+                  type: integer
+                  constraints:
+                    nullable: true
+        - createTable:
+            tableName: rcm_center_setting
+            columns:
+              - column:
+                  name: setting_key
+                  type: varchar(128)
+                  constraints:
+                    primaryKey: true
+                    nullable: false
+              - column:
+                  name: setting_value
+                  type: text
+                  constraints:
+                    nullable: false
+              - column:
+                  name: updated_at
+                  type: timestamp with time zone
+                  defaultValueComputed: CURRENT_TIMESTAMP
+                  constraints:
+                    nullable: false

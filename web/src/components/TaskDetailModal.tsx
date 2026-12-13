@@ -19,17 +19,89 @@ import {
 
 export type TaskInspectorTab = 'output' | 'command' | 'artifact'
 
+function formatMillisDelta(startIso?: string, endIso?: string): string | null {
+  if (!startIso || !endIso) return null
+  const start = Date.parse(startIso)
+  const end = Date.parse(endIso)
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return null
+  const ms = Math.max(0, end - start)
+  if (ms < 1000) return `${ms} ms`
+  if (ms < 60_000) return `${(ms / 1000).toFixed(2)} s`
+  const mins = Math.floor(ms / 60_000)
+  const secs = Math.round((ms % 60_000) / 1000)
+  return `${mins}m ${secs}s`
+}
+
+function tryParseObject(raw?: string): Record<string, unknown> | null {
+  if (!raw) return null
+  const trimmed = raw.trim()
+  if (!trimmed.startsWith('{')) return null
+  try {
+    const parsed = JSON.parse(trimmed)
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? parsed as Record<string, unknown>
+      : null
+  } catch {
+    return null
+  }
+}
+
 export function summarizeTaskCommand(task: Task): string {
-  const readable = commandForDisplay(task.command || task.kind)
+  if (task.kind === 'desktop' && task.desktop) {
+    const d = task.desktop
+    const op = String(d.operation ?? 'desktop')
+    if (d.ref) return `${op} ref=${String(d.ref)}${d.text ? ` "${String(d.text).slice(0, 32)}"` : ''}`
+    if (d.x != null && d.y != null) {
+      const space = d.coord_space ? ` [${String(d.coord_space)}]` : ''
+      const tail = d.x2 != null && d.y2 != null ? ` → (${String(d.x2)}, ${String(d.y2)})` : ''
+      return `${op} (${String(d.x)}, ${String(d.y)})${tail}${space}`
+    }
+    if (d.executable) return `${op}: ${String(d.executable)}`
+    if (d.key) return `${op}: ${String(d.key)}`
+    if (d.text) return `${op}: "${String(d.text).slice(0, 48)}"`
+    if (d.window_title) return `${op}: ${String(d.window_title)}`
+    if (op === 'screenshot') {
+      const w = d.max_width != null ? `${String(d.max_width)}px` : '1280px'
+      const fmt = d.format ? String(d.format) : 'jpeg'
+      return `screenshot (${w} ${fmt})`
+    }
+    return op
+  }
+  if (task.kind === 'file_transfer' && task.fileTransfer) {
+    const ft = task.fileTransfer
+    const dir = String(ft.direction ?? 'transfer')
+    const src = ft.source_path ? String(ft.source_path) : ''
+    const dst = ft.destination_path ? String(ft.destination_path) : ''
+    const name = ft.file_name ? String(ft.file_name) : ''
+    if (src) return `${dir}: ${src}`
+    if (dst) return `${dir}: ${name ? `${name} → ` : ''}${dst}`
+    return `${dir}: ${name || String(ft.transfer_id ?? 'file_transfer')}`
+  }
   if (task.kind === 'files' && task.command) {
-    try {
-      const request = JSON.parse(task.command)
-      return `${request.operation}: ${request.path || '磁盘与根目录'}${request.destination_path ? ` → ${request.destination_path}` : ''}`
-    } catch {
-      /* Fallback to readable command string. */
+    const request = tryParseObject(task.command)
+    if (request) {
+      const op = String(request.operation ?? 'files')
+      const target = String(request.path || '磁盘与根目录')
+      const dest = request.destination_path ? ` → ${String(request.destination_path)}` : ''
+      const extra = op === 'grep' && request.pattern
+        ? ` /${String(request.pattern)}/`
+        : op === 'read' && (request.start_line != null || request.end_line != null)
+          ? ` [L${String(request.start_line ?? 1)}..${String(request.end_line ?? 'EOF')}]`
+          : ''
+      return `${op}: ${target}${dest}${extra}`
     }
   }
-  return readable
+  if (task.kind === 'browser' && task.command) {
+    const request = tryParseObject(task.command)
+    if (request) {
+      const action = String(request.action ?? request.operation ?? 'browser')
+      if (request.url) return `${action}: ${String(request.url)}`
+      if (request.ref) return `${action} ref=${String(request.ref)}`
+      if (request.selector) return `${action} ${String(request.selector)}`
+      return action
+    }
+  }
+  return commandForDisplay(task.command || task.kind)
 }
 
 interface TaskInspectorPanelProps {
@@ -43,7 +115,7 @@ interface TaskInspectorPanelProps {
   onInspectMachine?: (machineId: string) => void
 }
 
-/** Reusable real-time task output, command/request payload, and artifact inspector. */
+/** Reusable real-time task output, structured input payload, timing breakdown, and artifact inspector. */
 export function TaskInspectorPanel({
   task: listedTask,
   machineName,
@@ -80,22 +152,47 @@ export function TaskInspectorPanel({
     if (artifactUrl) URL.revokeObjectURL(artifactUrl)
   }, [artifactUrl])
 
-  const readableCommand = useMemo(() => {
-    const decoded = commandForDisplay(task.command || task.kind)
-    if (task.kind === 'files' && task.command) {
-      try {
-        return JSON.stringify(JSON.parse(task.command), null, 2)
-      } catch {
-        /* Fallback to decoded text. */
-      }
-    }
-    return decoded
-  }, [task.command, task.kind])
+  const parsedCommandJson = useMemo(() => tryParseObject(task.command), [task.command])
 
-  const hasEscapes = readableCommand !== (task.command || task.kind)
+  const rawPayloadText = useMemo(() => {
+    if (task.kind === 'desktop' && task.desktop) return JSON.stringify(task.desktop)
+    if (task.kind === 'file_transfer' && task.fileTransfer) return JSON.stringify(task.fileTransfer)
+    return task.command || task.kind
+  }, [task.command, task.desktop, task.fileTransfer, task.kind])
+
+  const readableCommand = useMemo(() => {
+    if (task.kind === 'desktop' && task.desktop) {
+      return JSON.stringify(task.desktop, null, 2)
+    }
+    if (task.kind === 'file_transfer' && task.fileTransfer) {
+      return JSON.stringify(task.fileTransfer, null, 2)
+    }
+    if (parsedCommandJson && (task.kind === 'files' || task.kind === 'browser')) {
+      return JSON.stringify(parsedCommandJson, null, 2)
+    }
+    return commandForDisplay(task.command || task.kind)
+  }, [task.command, task.desktop, task.fileTransfer, task.kind, parsedCommandJson])
+
+  const hasEscapes = readableCommand !== rawPayloadText
   const terminal = isTaskTerminal(task.status)
   const hasArtifact = task.artifactBytes > 0 || Boolean(task.artifactSha256) || Boolean(task.artifactMime)
   const progressPercent = task.progressPercent == null ? null : Math.max(0, Math.min(100, task.progressPercent))
+  const pidValue = task.progressUnit === 'pid' && task.progressCurrent != null ? task.progressCurrent : null
+
+  const queueWait = formatMillisDelta(task.createdAt, task.dispatchedAt)
+  const startupWait = formatMillisDelta(task.dispatchedAt, task.startedAt)
+  const execDuration = formatMillisDelta(task.startedAt, task.finishedAt)
+  const totalDuration = formatMillisDelta(task.createdAt, task.finishedAt)
+
+  const shellSession = task.env?.['__RCM_SHELL_SESSION']
+  const closeSession = task.env?.['__RCM_SHELL_SESSION_CLOSE'] === 'true'
+  const userEnvEntries = useMemo(() => {
+    if (!task.env) return []
+    return Object.entries(task.env).filter(([key]) => !key.startsWith('__RCM_'))
+  }, [task.env])
+
+  const isFileEdit = task.kind === 'files' && parsedCommandJson?.operation === 'edit'
+    && typeof parsedCommandJson.old_text === 'string'
 
   const loadArtifact = async () => {
     setLoadingArtifact(true)
@@ -182,7 +279,7 @@ export function TaskInspectorPanel({
                 className={`segmented-btn ${tab === 'command' ? 'active' : ''}`}
                 onClick={() => setTab('command')}
               >
-                {task.kind === 'command' ? '命令' : '请求'}
+                输入与参数
               </button>
               {hasArtifact && (
                 <button
@@ -231,6 +328,17 @@ export function TaskInspectorPanel({
             退出码：<strong style={{ color: task.exitCode === 0 ? 'var(--accent-emerald)' : 'var(--accent-rose)' }}>{task.exitCode}</strong>
           </span>
         )}
+        {pidValue != null && (
+          <span className="font-mono tabular">
+            PID：<strong style={{ color: 'var(--accent-cyan)' }}>{pidValue}</strong>
+          </span>
+        )}
+        {totalDuration && (
+          <span className="tabular">
+            总耗时：<strong style={{ color: 'var(--text-primary)' }}>{totalDuration}</strong>
+            {queueWait ? ` (唤醒 ${queueWait})` : ''}
+          </span>
+        )}
         {task.cwd && <span className="font-mono" style={{ fontSize: '11px' }}>目录：{task.cwd}</span>}
         {task.progressPhase && (
           <span style={{ color: 'var(--accent-primary)' }}>
@@ -245,8 +353,14 @@ export function TaskInspectorPanel({
       <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', gap: 10, overflow: 'hidden' }}>
         {tab === 'output' && (
           <>
+            {task.error && (
+              <div className="callout warning" style={{ flex: '0 0 auto' }}>
+                <AlertCircleIcon size={15} />
+                <span>错误信息：{task.error}</span>
+              </div>
+            )}
             <TerminalOutput
-              title={task.kind === 'command' ? '命令输出 (UTF-8)' : '任务输出'}
+              title={task.kind === 'command' ? '命令输出 (UTF-8)' : `${task.kind} 任务输出`}
               content={logs.output}
               error={logs.error}
               loading={logs.loading}
@@ -254,12 +368,19 @@ export function TaskInspectorPanel({
               receivedAt={logs.receivedAt}
               onRefresh={logs.refresh}
               onLoadMore={logs.loadMore}
+              onLoadAll={logs.loadAll}
               hasMore={logs.more && !logs.live}
               encoding={outputEncoding}
               onEncodingChange={setOutputEncoding}
+              detectedEncoding={logs.detectedEncoding}
+              loadedBytes={logs.loadedBytes}
+              totalBytes={task.outputBytes}
+              decodingError={logs.decodingError}
+              downloadName={`${task.id}-output.log`}
+              preferStructuredJson={task.kind !== 'command'}
             />
             {logs.cropped && (
-              <div className="pane-subtitle">日志较长，当前显示最新部分。任务完成后可点击「刷新」从头读取。</div>
+              <div className="pane-subtitle">日志较长，当前显示最新部分。任务完成后可点击「刷新」从头读取或「加载全部」。</div>
             )}
             {task.outputTruncated && (
               <div className="callout warning">
@@ -271,10 +392,104 @@ export function TaskInspectorPanel({
         )}
 
         {tab === 'command' && (
-          <div className="workbench-scroll">
+          <div className="workbench-scroll" aria-label="指令输入与执行参数">
+            {/* Timing & Latency Breakdown */}
+            <div className="task-timing-strip" aria-label="任务执行耗时分析">
+              <div className="telemetry-mini-cell">
+                <span className="kv-label">排队 / 唤醒延迟</span>
+                <strong className="tabular font-mono">{queueWait ?? '—'}</strong>
+                <span className="telemetry-tile-meta tabular">创建 {formatDateTime(task.createdAt)}</span>
+              </div>
+              <div className="telemetry-mini-cell">
+                <span className="kv-label">Agent 启动耗时</span>
+                <strong className="tabular font-mono">{startupWait ?? '—'}</strong>
+                <span className="telemetry-tile-meta tabular">派发 {formatDateTime(task.dispatchedAt)}</span>
+              </div>
+              <div className="telemetry-mini-cell">
+                <span className="kv-label">实际执行耗时</span>
+                <strong className="tabular font-mono">{execDuration ?? (terminal ? '—' : '运行中…')}</strong>
+                <span className="telemetry-tile-meta tabular">开始 {formatDateTime(task.startedAt)}</span>
+              </div>
+              <div className="telemetry-mini-cell">
+                <span className="kv-label">端到端总耗时</span>
+                <strong className="tabular font-mono">{totalDuration ?? '—'}</strong>
+                <span className="telemetry-tile-meta tabular">完成 {formatDateTime(task.finishedAt)}</span>
+              </div>
+            </div>
+
+            {/* Structured Input Metadata */}
+            <div className="machine-modal-section" style={{ gap: 8 }}>
+              <span className="machine-modal-section-title">执行上下文与输入参数</span>
+              <div className="kv-grid">
+                <div className="kv-cell">
+                  <div className="kv-label">工作目录 (CWD)</div>
+                  <div className="kv-value font-mono" style={{ fontSize: 11.5 }}>{task.cwd || '默认目录'}</div>
+                </div>
+                <div className="kv-cell">
+                  <div className="kv-label">超时配置 / 能力要求</div>
+                  <div className="kv-value tabular" style={{ fontSize: 11.5 }}>
+                    {task.timeoutSeconds > 0 ? `${task.timeoutSeconds}s` : '持久/默认'}
+                    {task.requiredCapability ? ` · ${task.requiredCapability}` : ''}
+                  </div>
+                </div>
+                {(task.laneMode || task.risk) && (
+                  <div className="kv-cell">
+                    <div className="kv-label">调度通道 / 风险等级</div>
+                    <div className="kv-value font-mono" style={{ fontSize: 11.5 }}>
+                      {task.laneMode || 'default'} · {task.risk || 'low'}
+                    </div>
+                  </div>
+                )}
+                {(shellSession || pidValue != null) && (
+                  <div className="kv-cell">
+                    <div className="kv-label">Shell 会话 / 进程 PID</div>
+                    <div className="kv-value font-mono" style={{ fontSize: 11.5 }}>
+                      {shellSession ? `${shellSession}${closeSession ? ' (执行后关闭)' : ''}` : '无会话'}
+                      {pidValue != null ? ` · PID ${pidValue}` : ''}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {userEnvEntries.length > 0 && (
+                <div style={{ marginTop: 2 }}>
+                  <div className="kv-label" style={{ marginBottom: 4 }}>注入环境变量（敏感字段已脱敏）</div>
+                  <div className="task-env-table">
+                    {userEnvEntries.map(([key, value]) => (
+                      <div key={key} className="task-env-row font-mono">
+                        <span className="task-env-key">{key}</span>
+                        <span className="task-env-val">{value}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Surgical Edit Preview when files_write(edit) */}
+            {isFileEdit && parsedCommandJson && (
+              <div className="machine-modal-section" aria-label="局部编辑内容对比">
+                <span className="machine-modal-section-title">
+                  局部替换预览 · {String(parsedCommandJson.path ?? '')}
+                  {parsedCommandJson.replace_all ? ' (全部替换)' : ' (唯一匹配)'}
+                </span>
+                <div className="task-diff-grid">
+                  <div>
+                    <div className="kv-label" style={{ color: 'var(--accent-rose)', marginBottom: 4 }}>原文本 (old_text)</div>
+                    <pre className="code-surface" style={{ margin: 0, maxHeight: 180 }}>{String(parsedCommandJson.old_text ?? '')}</pre>
+                  </div>
+                  <div>
+                    <div className="kv-label" style={{ color: 'var(--accent-emerald)', marginBottom: 4 }}>替换为 (new_text)</div>
+                    <pre className="code-surface" style={{ margin: 0, maxHeight: 180 }}>{String(parsedCommandJson.new_text ?? '')}</pre>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Complete Request / Command Payload */}
             <div className="command-view-toolbar">
               <strong style={{ fontSize: 12.5 }}>
-                {task.kind === 'command' ? '命令' : '请求'} · {hasEscapes && !showOriginalCommand ? '可读显示' : '原文'}
+                {task.kind === 'command' ? '完整执行命令' : `${task.kind} 完整输入载荷`} · {hasEscapes && !showOriginalCommand ? '可读显示' : '原文'}
               </strong>
               <div>
                 {hasEscapes && (
@@ -288,17 +503,17 @@ export function TaskInspectorPanel({
                   </button>
                 )}
                 <CopyButton
-                  text={task.command || task.kind}
+                  text={rawPayloadText}
                   label={task.kind === 'command' ? '复制原始命令' : '复制原始请求'}
                   size="sm"
                 />
               </div>
             </div>
             {hasEscapes && !showOriginalCommand && (
-              <p className="command-view-hint">可读显示仅用于查看；复制将保留原始转义命令。</p>
+              <p className="command-view-hint">可读显示仅用于查看；复制将保留原始请求或转义命令。</p>
             )}
             <pre className="code-surface" data-command-view={showOriginalCommand ? 'original' : 'readable'}>
-              {showOriginalCommand ? task.command || task.kind : readableCommand}
+              {showOriginalCommand ? rawPayloadText : readableCommand}
             </pre>
             {task.error && (
               <div className="callout warning">
@@ -388,7 +603,7 @@ interface TaskDetailModalProps {
   onInspectMachine?: (machineId: string) => void
 }
 
-/** In-place Liquid Glass modal for inspecting a task with live output, request payload, and artifact tabs. */
+/** In-place Liquid Glass modal for inspecting a task with live output, structured inputs, and artifact tabs. */
 export function TaskDetailModal({
   task,
   machineName,
@@ -410,6 +625,7 @@ export function TaskDetailModal({
   const terminal = isTaskTerminal(task.status)
   const hasArtifact = task.artifactBytes > 0 || Boolean(task.artifactSha256) || Boolean(task.artifactMime)
   const summary = summarizeTaskCommand(task)
+  const totalDuration = formatMillisDelta(task.createdAt, task.finishedAt)
 
   const handleCancel = async () => {
     if (!window.confirm('确认中断并取消该任务吗？')) return
@@ -465,7 +681,7 @@ export function TaskDetailModal({
               className={`segmented-btn ${tab === 'command' ? 'active' : ''}`}
               onClick={() => setTab('command')}
             >
-              <span>{task.kind === 'command' ? '执行命令' : '请求载荷'}</span>
+              <span>输入与参数</span>
             </button>
             {hasArtifact && (
               <button
@@ -498,6 +714,7 @@ export function TaskDetailModal({
             创建于 {formatDateTime(task.createdAt)}
             {task.startedAt ? ` · 开始 ${formatDateTime(task.startedAt)}` : ''}
             {task.finishedAt ? ` · 结束 ${formatDateTime(task.finishedAt)}` : ''}
+            {totalDuration ? ` · 共耗时 ${totalDuration}` : ''}
           </span>
           <button type="button" className="btn btn-secondary btn-sm" onClick={onClose}>
             关闭

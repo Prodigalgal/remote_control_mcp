@@ -31,12 +31,20 @@ graalvmNative {
             buildArgs.add("-march=$nativeMarch")
             buildArgs.add("-H:+AddAllCharsets")
             // Command Agent is the always-on, headless process.  Optimize its
-            // native image for size so the idle resident/private footprint is
-            // kept small; Desktop and Browser are shipped as independent,
-            // on-demand bundles.
+            // native image for size and bake conservative default heap bounds so
+            // auto-upgraded Agents cap RSS/Virtual Commit without service file
+            // changes (operators can still override with explicit -Xmx flags).
             buildArgs.add("-Os")
+            buildArgs.add("-R:MinHeapSize=8m")
+            buildArgs.add("-R:MaxHeapSize=96m")
+            buildArgs.add("-R:MaxNewSize=16m")
+            buildArgs.add("--enable-native-access=ALL-UNNAMED")
         }
     }
+}
+
+tasks.withType<Test>().configureEach {
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
 }
 
 tasks.jar {

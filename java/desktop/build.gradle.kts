@@ -28,9 +28,12 @@ graalvmNative {
             imageName.set("rcm-desktop-companion")
             buildArgs.add("-march=$nativeMarch")
             // The companion is optional and normally idle in the interactive
-            // session.  Prefer a smaller image; the AWT runtime remains
-            // isolated in this bundle and is never linked into command-agent.
+            // session.  Prefer a smaller image with bounded heap defaults that
+            // still accommodate transient 4K/5K screen capture buffers.
             buildArgs.add("-Os")
+            buildArgs.add("-R:MinHeapSize=8m")
+            buildArgs.add("-R:MaxHeapSize=192m")
+            buildArgs.add("-R:MaxNewSize=24m")
             // The Linux Native Image builder runs in a headless container. If
             // the default AWT property is captured from that environment, the
             // same binary reports a headless session even when the target has

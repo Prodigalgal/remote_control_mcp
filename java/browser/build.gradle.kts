@@ -26,9 +26,12 @@ graalvmNative {
             imageName.set("rcm-browser-agent")
             buildArgs.add("-march=$nativeMarch")
             // Browser is a short-lived supervisor started only for a browser
-            // task.  Keep its native wrapper small; browser engines remain
-            // external adapter dependencies.
+            // task.  Keep its native wrapper small and heap-bounded; browser
+            // engines remain external adapter dependencies.
             buildArgs.add("-Os")
+            buildArgs.add("-R:MinHeapSize=8m")
+            buildArgs.add("-R:MaxHeapSize=64m")
+            buildArgs.add("-R:MaxNewSize=12m")
         }
     }
 }

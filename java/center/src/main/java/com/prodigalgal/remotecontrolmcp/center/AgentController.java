@@ -78,8 +78,18 @@ public final class AgentController {
             return ResponseEntity.status(HttpStatus.CREATED)
                     .header(TransportNegotiation.HEADER_USER_CONTEXT, TransportNegotiation.USER_CONTEXT_VERSION)
                     .header(TransportNegotiation.HEADER_TELEMETRY, TransportNegotiation.TELEMETRY_VERSION)
+                    .header(TransportNegotiation.HEADER_TELEMETRY_V2, TransportNegotiation.TELEMETRY_V2_VERSION)
+                    .header(TransportNegotiation.HEADER_TELEMETRY_ENABLED,
+                            Boolean.toString(configurations == null || configurations.globalTelemetryEnabled()))
                     .body(response);
         });
+    }
+
+    /** Package-private overload used by focused controller unit tests. */
+    CompletableFuture<ResponseEntity<?>> poll(String authorization, String machineId,
+                                              String transportCapabilities, String preferredTransport,
+                                              PollRequest request, long waitMs) {
+        return poll(authorization, machineId, transportCapabilities, preferredTransport, null, request, waitMs);
     }
 
     @PostMapping("/poll")
@@ -87,33 +97,43 @@ public final class AgentController {
                                                       @RequestHeader(value = "X-Machine-ID", required = false) String machineId,
                                                       @RequestHeader(value = TransportNegotiation.HEADER_CAPABILITIES, required = false) String transportCapabilities,
                                                       @RequestHeader(value = TransportNegotiation.HEADER_PREFERRED, required = false) String preferredTransport,
+                                                      @RequestHeader(value = TransportNegotiation.HEADER_TELEMETRY_V2, required = false) String telemetryV2Header,
                                                       @RequestBody PollRequest request,
                                                       @RequestParam(value = "wait_ms", defaultValue = "0") long waitMs) {
         return execute(() -> {
             if (request == null) throw new IllegalArgumentException("poll request is required");
-            var pollRequest = request;
+            var supportsTelemetryV2 = TransportNegotiation.TELEMETRY_V2_VERSION.equals(
+                    telemetryV2Header == null ? "" : telemetryV2Header.trim());
+            var telemetryEnabled = configurations == null || configurations.effectiveTelemetryEnabled(machineId);
+            var pollRequest = telemetryEnabled ? request : request.withoutTelemetry();
             var normalizedWait = normalizeLongPoll(waitMs);
-            var response = pollUntilChange(machineId, bearerValue(authorization), pollRequest, normalizedWait);
+            var response = pollUntilChange(machineId, bearerValue(authorization), pollRequest, normalizedWait, supportsTelemetryV2);
+            var effectiveAfterPoll = configurations == null || configurations.effectiveTelemetryEnabled(machineId);
             var selectedTransport = TransportNegotiation.select(transportCapabilities, preferredTransport,
                     java.util.Set.of(TransportNegotiation.HTTPS));
             if (normalizedWait > 0 && wakes != null) {
                 return ResponseEntity.ok().header("X-RCM-Long-Poll", "accepted")
                         .header(TransportNegotiation.HEADER_USER_CONTEXT, TransportNegotiation.USER_CONTEXT_VERSION)
                         .header(TransportNegotiation.HEADER_TELEMETRY, TransportNegotiation.TELEMETRY_VERSION)
+                        .header(TransportNegotiation.HEADER_TELEMETRY_V2, TransportNegotiation.TELEMETRY_V2_VERSION)
+                        .header(TransportNegotiation.HEADER_TELEMETRY_ENABLED, Boolean.toString(effectiveAfterPoll))
                         .header(TransportNegotiation.HEADER_CAPABILITIES, TransportNegotiation.SERVER_CAPABILITIES)
                         .header(TransportNegotiation.HEADER_SELECTED, selectedTransport).body(response);
             }
             return ResponseEntity.ok().header(TransportNegotiation.HEADER_CAPABILITIES, TransportNegotiation.SERVER_CAPABILITIES)
                     .header(TransportNegotiation.HEADER_USER_CONTEXT, TransportNegotiation.USER_CONTEXT_VERSION)
                     .header(TransportNegotiation.HEADER_TELEMETRY, TransportNegotiation.TELEMETRY_VERSION)
+                    .header(TransportNegotiation.HEADER_TELEMETRY_V2, TransportNegotiation.TELEMETRY_V2_VERSION)
+                    .header(TransportNegotiation.HEADER_TELEMETRY_ENABLED, Boolean.toString(effectiveAfterPoll))
                     .header(TransportNegotiation.HEADER_SELECTED, selectedTransport).body(response);
         });
     }
 
-    private PollResponse pollUntilChange(String machineId, String token, PollRequest request, long waitMs)
+    private PollResponse pollUntilChange(String machineId, String token, PollRequest request, long waitMs,
+                                         boolean supportsTelemetryV2)
             throws Exception {
         if (waitMs <= 0 || wakes == null) {
-            return pollOnce(machineId, token, request);
+            return pollOnce(machineId, token, request, supportsTelemetryV2);
         }
         var deadline = System.nanoTime() + Duration.ofMillis(waitMs).toNanos();
         while (true) {
@@ -122,20 +142,20 @@ public final class AgentController {
             // immediately instead of losing the wake-up race.
             var observed = wakes.version(machineId);
             try {
-                var response = pollOnce(machineId, token, request);
+                var response = pollOnce(machineId, token, request, supportsTelemetryV2);
                 if (hasWork(response) || needsCapacityRefresh(machineId, request)) return response;
                 var remaining = deadline - System.nanoTime();
                 if (remaining <= 0) {
                     // A missed wake must not make the deadline return the
                     // snapshot from before the event. One final authoritative
                     // poll is tied to this request boundary, not a timer loop.
-                    return pollOnce(machineId, token, request);
+                    return pollOnce(machineId, token, request, supportsTelemetryV2);
                 }
                 wakes.awaitChange(machineId, observed, remaining);
                 if (System.nanoTime() >= deadline) {
                     // Same deadline re-read for a notification lost in the
                     // database/listener path.
-                    return pollOnce(machineId, token, request);
+                    return pollOnce(machineId, token, request, supportsTelemetryV2);
                 }
             } finally {
                 // Wait-state references are per request, not a machine cache.
@@ -146,10 +166,11 @@ public final class AgentController {
         }
     }
 
-    private PollResponse pollOnce(String machineId, String token, PollRequest request) {
+    private PollResponse pollOnce(String machineId, String token, PollRequest request, boolean supportsTelemetryV2) {
         registry.poll(machineId, token, request);
         var config = configurations.current(machineId);
         if (config != null && config.generation() <= request.configGeneration()) config = null;
+        if (config != null && !supportsTelemetryV2) config = config.withoutTelemetryConfig();
         // Fetch cancellation requests without claiming a new task. This keeps
         // upgrade offers ahead of queued work and guarantees a remote cancel
         // is observable even when the Agent has no free execution slot.

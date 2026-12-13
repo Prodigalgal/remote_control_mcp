@@ -148,6 +148,28 @@ public final class AgentWakeRegistry implements AutoCloseable {
         });
     }
 
+    /** Wake every connected Agent session across this replica and peer replicas. */
+    public void signalAll() {
+        signalAllLocal();
+        if (dataSource == null || closed.get() || !pendingDatabaseSignals.add("*")) return;
+        database.execute(() -> {
+            try {
+                publish("*");
+            } finally {
+                pendingDatabaseSignals.remove("*");
+            }
+        });
+    }
+
+    private void signalAllLocal() {
+        var targets = new java.util.LinkedHashSet<String>();
+        targets.addAll(sessions.keySet());
+        targets.addAll(waitStates.keySet());
+        for (var machineId : targets) {
+            signalLocal(machineId);
+        }
+    }
+
     private void signalLocal(String machineId) {
         var normalized = machineId == null ? "" : machineId.trim();
         if (normalized.isBlank()) return;
@@ -249,7 +271,11 @@ public final class AgentWakeRegistry implements AutoCloseable {
         if (separator <= 0 || separator == payload.length() - 1) return;
         if (instanceId.equals(payload.substring(0, separator))) return;
         var machineId = payload.substring(separator + 1).trim();
-        if (!machineId.isBlank() && machineId.length() <= 256) signalLocal(machineId);
+        if ("*".equals(machineId)) {
+            signalAllLocal();
+        } else if (!machineId.isBlank() && machineId.length() <= 256) {
+            signalLocal(machineId);
+        }
     }
 
     private static void sleep(long millis) {
