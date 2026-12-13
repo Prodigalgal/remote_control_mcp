@@ -11,9 +11,19 @@ export type Machine = {
   tags: string[]
   description: string
   runtime?: AgentRuntimeDescriptor
+  telemetry?: AgentTelemetry
   createdAt?: string
   lastSeen?: string
   online: boolean
+}
+
+export type AgentTelemetry = {
+  cpuPercent?: number
+  memoryUsedBytes?: number
+  memoryTotalBytes?: number
+  diskFreeBytes?: number
+  diskTotalBytes?: number
+  sampledAt?: string
 }
 
 export type AgentRuntimeDescriptor = {
@@ -277,6 +287,7 @@ function mapMachine(item: Record<string, unknown>): Machine {
     tags: Array.isArray(item.tags) ? item.tags.map(String).filter(Boolean) : [],
     description: typeof item.description === 'string' ? item.description : '',
     runtime: mapRuntime(item.runtime),
+    telemetry: mapTelemetry(item.telemetry),
     createdAt: item.created_at as string | undefined,
     lastSeen: item.last_seen as string | undefined,
     online: Boolean(item.online),
@@ -342,6 +353,41 @@ function mapRuntime(value: unknown): AgentRuntimeDescriptor | undefined {
     resourceEnforcement: String(item.resource_enforcement ?? 'process-tree'),
     desktopSessionAvailable: Boolean(item.desktop_session_available),
     browserSessionAvailable: Boolean(item.browser_session_available),
+  }
+}
+
+function mapTelemetry(value: unknown): AgentTelemetry | undefined {
+  if (!value || typeof value !== 'object') return undefined
+  const item = value as Record<string, unknown>
+  const readNum = (raw: unknown): number | undefined => {
+    if (raw === null || raw === undefined || raw === '') return undefined
+    const parsed = Number(raw)
+    return Number.isFinite(parsed) ? parsed : undefined
+  }
+  const cpuPercent = readNum(item.cpu_percent)
+  const memoryUsedBytes = readNum(item.memory_used_bytes)
+  const memoryTotalBytes = readNum(item.memory_total_bytes)
+  const diskFreeBytes = readNum(item.disk_free_bytes)
+  const diskTotalBytes = readNum(item.disk_total_bytes)
+  const sampledAt = typeof item.sampled_at === 'string' && item.sampled_at.trim()
+    ? item.sampled_at
+    : undefined
+  if (
+    cpuPercent === undefined
+    && memoryUsedBytes === undefined
+    && memoryTotalBytes === undefined
+    && diskFreeBytes === undefined
+    && diskTotalBytes === undefined
+  ) {
+    return undefined
+  }
+  return {
+    cpuPercent,
+    memoryUsedBytes,
+    memoryTotalBytes,
+    diskFreeBytes,
+    diskTotalBytes,
+    sampledAt,
   }
 }
 

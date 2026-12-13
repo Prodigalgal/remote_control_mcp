@@ -137,6 +137,42 @@ class McpToolListFilterTest {
         assertTrue(callJson.contains(machine.machineId()), callJson);
         assertTrue(callJson.contains("主力开发机"), callJson);
         assertTrue(callJson.contains("\"allowed_tools\":[\"command\"]"), callJson);
+
+        // Verify stateless multi-replica readiness: arbitrary/stale Mcp-Session-Id never returns 404.
+        var statelessCall = postMcp(client, commandOnly.token(), "stale-pod-session-999",
+                "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"machines\",\"arguments\":{\"operation\":\"list\"}}}");
+        assertTrue(statelessCall.contains(machine.machineId()), statelessCall);
+
+        // Verify native MCP Resources, Resource Templates, and Prompts with credential authorization.
+        var resourcesBody = postMcp(client, commandOnly.token(), "",
+                "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"resources/list\",\"params\":{}}");
+        assertTrue(resourcesBody.contains("rcm://machines"), resourcesBody);
+
+        var templatesBody = postMcp(client, commandOnly.token(), "",
+                "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"resources/templates/list\",\"params\":{}}");
+        assertTrue(templatesBody.contains("rcm://machines/{machineId}"), templatesBody);
+        assertTrue(templatesBody.contains("rcm://tasks/{taskId}/output"), templatesBody);
+
+        var readMachinesRes = postMcp(client, commandOnly.token(), "",
+                "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"resources/read\",\"params\":{\"uri\":\"rcm://machines\"}}");
+        assertTrue(readMachinesRes.contains(machine.machineId()), readMachinesRes);
+        assertFalse(readMachinesRes.contains(headlessMachine.machineId()),
+                "rcm://machines must filter out unauthorized machines: " + readMachinesRes);
+
+        var readDetailRes = postMcp(client, commandOnly.token(), "",
+                "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"resources/read\",\"params\":{\"uri\":\"rcm://machines/" + machine.machineId() + "\"}}");
+        assertTrue(readDetailRes.contains("主力开发机"), readDetailRes);
+
+        var promptsList = postMcp(client, commandOnly.token(), "",
+                "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"prompts/list\",\"params\":{}}");
+        assertTrue(promptsList.contains("machine-health"), promptsList);
+        assertTrue(promptsList.contains("collect-error-logs"), promptsList);
+        assertTrue(promptsList.contains("manage-background-service"), promptsList);
+
+        var getPrompt = postMcp(client, commandOnly.token(), "",
+                "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"prompts/get\",\"params\":{\"name\":\"collect-error-logs\",\"arguments\":{\"machine_id\":\""
+                        + machine.machineId() + "\",\"target_path\":\"/var/log/app.log\"}}}");
+        assertTrue(getPrompt.contains("operation='grep'"), getPrompt);
     }
 
     @SuppressWarnings("unchecked")

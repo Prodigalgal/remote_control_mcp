@@ -1,14 +1,14 @@
 package com.prodigalgal.remotecontrolmcp.agent;
 
-import com.prodigalgal.remotecontrolmcp.protocol.RuntimeEnvironment;
-
 import com.prodigalgal.remotecontrolmcp.protocol.JsonCodec;
+import com.prodigalgal.remotecontrolmcp.protocol.RuntimeEnvironment;
 import com.prodigalgal.remotecontrolmcp.protocol.TransportNegotiation;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.WebSocket;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
@@ -20,10 +20,10 @@ import java.util.logging.Level;
 import java.util.logging.Logger;
 
 /**
- * Optional WebSocket wake-up channel. It carries only a bounded "wake" hint;
- * task data, authentication refresh and ordering remain on the existing
- * HTTPS poll endpoint. A failed or lost WebSocket can therefore never make
- * the Agent offline.
+ * WebSocket instant wake-up channel enabled by default. It carries only a
+ * bounded "wake" hint; task data, authentication refresh and ordering remain
+ * on the HTTPS poll endpoint. When WebSocket is unavailable or interrupted,
+ * the Agent transparently falls back to HTTPS long-polling with zero task loss.
  */
 final class AgentWakeClient implements AutoCloseable {
     private static final Logger LOG = Logger.getLogger(AgentWakeClient.class.getName());
@@ -35,6 +35,7 @@ final class AgentWakeClient implements AutoCloseable {
     private final Runnable wake;
     private final HttpClient http;
     private final AtomicBoolean closed = new AtomicBoolean();
+    private final AtomicBoolean ready = new AtomicBoolean();
     private final AtomicLong lastWakeSequence = new AtomicLong();
     private final AtomicReference<WebSocket> socket = new AtomicReference<>();
     private volatile Thread loop;
@@ -47,8 +48,8 @@ final class AgentWakeClient implements AutoCloseable {
     }
 
     static AgentWakeClient startIfEnabled(AgentConfig config, AgentIdentity identity, Runnable wake) {
-        var mode = RuntimeEnvironment.getOrDefault("REMOTE_CONTROL_MCP_AGENT_WAKE_TRANSPORT", "poll")
-                .trim().toLowerCase(java.util.Locale.ROOT);
+        var mode = RuntimeEnvironment.getOrDefault("REMOTE_CONTROL_MCP_AGENT_WAKE_TRANSPORT", "websocket")
+                .trim().toLowerCase(Locale.ROOT);
         if (!"websocket".equals(mode) && !"ws".equals(mode)) {
             return null;
         }
@@ -60,6 +61,10 @@ final class AgentWakeClient implements AutoCloseable {
 
     static AgentWakeClient forTest(AgentConfig config, AgentIdentity identity, Runnable wake, HttpClient http) {
         return new AgentWakeClient(config, identity, wake, http);
+    }
+
+    boolean isConnected() {
+        return !closed.get() && ready.get() && socket.get() != null;
     }
 
     void start() {
@@ -99,7 +104,11 @@ final class AgentWakeClient implements AutoCloseable {
                 }
                 delay = nextDelay(delay);
             } finally {
+                var wasReady = ready.getAndSet(false);
                 socket.set(null);
+                if (wasReady && !closed.get()) {
+                    try { wake.run(); } catch (RuntimeException ignored) { }
+                }
             }
             if (!closed.get()) {
                 try {
@@ -119,6 +128,7 @@ final class AgentWakeClient implements AutoCloseable {
     }
 
     private void closeSocket() {
+        ready.set(false);
         var current = socket.getAndSet(null);
         if (current != null) {
             try {
@@ -159,10 +169,6 @@ final class AgentWakeClient implements AutoCloseable {
 
         @Override
         public void onOpen(WebSocket webSocket) {
-            // The Center keeps the per-machine sequence only while a waiter
-            // or socket is retained; after a quiet disconnect it may start a
-            // fresh sequence at one.  Reset at connection establishment so a
-            // new socket is not mistaken for a replay of the old socket.
             lastWakeSequence.set(0L);
             webSocket.request(1);
         }
@@ -179,7 +185,13 @@ final class AgentWakeClient implements AutoCloseable {
             try {
                 @SuppressWarnings("unchecked")
                 var value = JsonCodec.read(data.toString().getBytes(StandardCharsets.UTF_8), Map.class);
-                if (!"wake".equals(String.valueOf(value.get("type")))) return;
+                var type = String.valueOf(value.get("type"));
+                if ("ready".equals(type)) {
+                    ready.set(true);
+                    wake.run();
+                    return;
+                }
+                if (!"wake".equals(type)) return;
                 var rawSequence = value.get("sequence");
                 if (rawSequence instanceof Number number && !acceptWakeSequence(number.longValue())) return;
                 wake.run();
@@ -194,13 +206,21 @@ final class AgentWakeClient implements AutoCloseable {
 
         @Override
         public CompletableFuture<?> onClose(WebSocket webSocket, int statusCode, String reason) {
+            var wasReady = ready.getAndSet(false);
             disconnected.countDown();
+            if (wasReady && !closed.get()) {
+                try { wake.run(); } catch (RuntimeException ignored) { }
+            }
             return CompletableFuture.completedFuture(null);
         }
 
         @Override
         public void onError(WebSocket webSocket, Throwable error) {
+            var wasReady = ready.getAndSet(false);
             disconnected.countDown();
+            if (wasReady && !closed.get()) {
+                try { wake.run(); } catch (RuntimeException ignored) { }
+            }
             if (!closed.get()) LOG.log(Level.FINE, "Agent WebSocket wake channel closed", error);
         }
     }

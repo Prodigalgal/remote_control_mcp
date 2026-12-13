@@ -122,6 +122,8 @@ spec:
               value: https://api.github.com/repos/Prodigalgal/remote_control_mcp/releases
             - name: RCM_CENTER_RELEASE_TAG_PREFIX
               value: java-
+            - name: RCM_CENTER_AGENT_WEBSOCKET_ENABLED
+              value: "true"
             - name: RCM_CENTER_DATABASE_URL
               valueFrom:
                 secretKeyRef:

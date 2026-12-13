@@ -6,10 +6,12 @@ import com.prodigalgal.remotecontrolmcp.protocol.DesktopCompanionProtocol;
 import com.prodigalgal.remotecontrolmcp.protocol.JsonCodec;
 import com.prodigalgal.remotecontrolmcp.protocol.SensitiveValueRedactor;
 import java.awt.AWTException;
+import java.awt.Graphics2D;
 import java.awt.GraphicsConfiguration;
 import java.awt.GraphicsDevice;
 import java.awt.GraphicsEnvironment;
 import java.awt.Rectangle;
+import java.awt.RenderingHints;
 import java.awt.Robot;
 import java.awt.Toolkit;
 import java.awt.datatransfer.DataFlavor;
@@ -20,6 +22,8 @@ import java.awt.event.KeyEvent;
 import java.awt.image.BufferedImage;
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
@@ -34,10 +38,13 @@ import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFilePermission;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Comparator;
 import java.util.EnumSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -51,7 +58,10 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeoutException;
 import java.util.logging.Level;
 import java.util.logging.Logger;
+import javax.imageio.IIOImage;
 import javax.imageio.ImageIO;
+import javax.imageio.ImageWriteParam;
+import javax.imageio.stream.MemoryCacheImageOutputStream;
 
 /**
  * User-session desktop companion. It binds only to loopback, authenticates
@@ -67,6 +77,13 @@ public final class DesktopCompanionServer {
     private static final int DEFAULT_MAX_LAUNCHED_PROCESSES = 16;
     private static final int MAX_ALLOWED_LAUNCHED_PROCESSES = 64;
     private static final int MAX_WINDOW_METADATA_BYTES = 64 * 1024;
+    static final int DEFAULT_MAX_SCREENSHOT_WIDTH = 1280;
+    private static final int DEFAULT_JPEG_QUALITY = 80;
+    private static final int MAX_VIEWPORT_CACHE = 8;
+    private static final int MAX_UI_SNAPSHOT_CACHE = 4;
+    private static final int MAX_UI_TREE_NODES = 120;
+    private static final Duration VIEWPORT_TTL = Duration.ofMinutes(10);
+    private static final Duration UI_SNAPSHOT_TTL = Duration.ofMinutes(5);
     private static final String TOKEN_FILE = DesktopCompanionProtocol.TOKEN_FILE;
     private static final String COMPANION_DIR = DesktopCompanionProtocol.COMPANION_DIR;
     private static final SecureRandom RANDOM = new SecureRandom();
@@ -84,6 +101,10 @@ public final class DesktopCompanionServer {
     private final ConcurrentMap<Long, ProcessHandle> launchedProcesses = new ConcurrentHashMap<>();
     /** Serialize GUI mutations within one user/conversation session. */
     private final ConcurrentMap<String, SessionGuard> sessionLocks = new ConcurrentHashMap<>();
+    /** Bounded lazy-evicted viewport coordinate transforms per session. */
+    private final ConcurrentMap<String, ViewportTransform> lastViewports = new ConcurrentHashMap<>();
+    /** Bounded lazy-evicted UIA/AT-SPI element reference tables per session. */
+    private final ConcurrentMap<String, UiSnapshot> uiSnapshots = new ConcurrentHashMap<>();
 
     DesktopCompanionServer(Path stateDir, String token, int requestedPort) {
         this(stateDir, token, requestedPort, DEFAULT_MAX_CONNECTIONS, DEFAULT_MAX_LAUNCHED_PROCESSES);
@@ -283,18 +304,19 @@ public final class DesktopCompanionServer {
             }
             desktopAcquired = true;
             return switch (operation) {
-            case "screenshot" -> screenshot(request);
+            case "screenshot" -> screenshot(request, sessionId);
             case "screens" -> screens();
             case "windows" -> windows();
+            case "ui_tree" -> uiTree(request, sessionId);
             case "launch" -> launch(request);
-            case "click" -> click(request);
-            case "double_click" -> click(request, InputEvent.BUTTON1_DOWN_MASK, 2);
-            case "right_click" -> click(request, InputEvent.BUTTON3_DOWN_MASK, 1);
-            case "move" -> move(request);
-            case "screenshot_region" -> screenshotRegion(request);
-            case "drag" -> drag(request);
+            case "click" -> click(request, sessionId, InputEvent.BUTTON1_DOWN_MASK, 1);
+            case "double_click" -> click(request, sessionId, InputEvent.BUTTON1_DOWN_MASK, 2);
+            case "right_click" -> click(request, sessionId, InputEvent.BUTTON3_DOWN_MASK, 1);
+            case "move" -> move(request, sessionId);
+            case "screenshot_region" -> screenshotRegion(request, sessionId);
+            case "drag" -> drag(request, sessionId);
             case "key" -> key(request);
-            case "type" -> type(request);
+            case "type" -> type(request, sessionId);
             case "clipboard_read" -> clipboardRead();
             case "clipboard_write" -> clipboardWrite(request);
             case "focus" -> focus(request);
@@ -316,50 +338,179 @@ public final class DesktopCompanionServer {
         }
     }
 
-    private DesktopCompanionProtocol.Response screenshot(DesktopCompanionProtocol.Request request) throws Exception {
+    private DesktopCompanionProtocol.Response screenshot(DesktopCompanionProtocol.Request request, String sessionId) throws Exception {
         try {
             ensureDisplay();
             var bounds = virtualBounds(request.screen());
-            return encodeScreenshot(new Robot().createScreenCapture(bounds), "screenshot captured");
+            var captured = new Robot().createScreenCapture(bounds);
+            try {
+                return encodeAndRecordScreenshot(captured, bounds.x, bounds.y, request, sessionId, "screenshot captured");
+            } finally {
+                captured.flush();
+            }
         } catch (Throwable failure) {
             if (failure instanceof VirtualMachineError) throw (VirtualMachineError) failure;
-            // Wayland compositors commonly expose a display while denying AWT
-            // capture.  Prefer a native compositor helper when available;
-            // this keeps the companion cross-platform without linking a
-            // heavyweight desktop automation library into the Agent.
             var nativeCapture = nativeScreenshot(request.screen());
-            if (nativeCapture != null) return new DesktopCompanionProtocol.Response(true,
-                    "screenshot captured by native display helper (" + nativeCapture.length + " bytes)",
-                    "image/png", Base64.getEncoder().encodeToString(nativeCapture), null);
+            if (nativeCapture != null) {
+                return encodeNativePngOrFallback(nativeCapture, 0, 0, request, sessionId,
+                        "screenshot captured by native display helper");
+            }
             if (failure instanceof Exception exception) throw exception;
             throw new IllegalStateException(failure.getMessage() == null ? "desktop capture failed" : failure.getMessage(), failure);
         }
     }
 
-    private DesktopCompanionProtocol.Response screenshotRegion(DesktopCompanionProtocol.Request request) throws Exception {
+    private DesktopCompanionProtocol.Response screenshotRegion(DesktopCompanionProtocol.Request request, String sessionId) throws Exception {
+        int regionW = request.x2() - request.x();
+        int regionH = request.y2() - request.y();
         try {
             ensureDisplay();
-            var bounds = new Rectangle(request.x(), request.y(), request.x2() - request.x(), request.y2() - request.y());
-            return encodeScreenshot(new Robot().createScreenCapture(bounds), "region screenshot captured");
+            var bounds = new Rectangle(request.x(), request.y(), regionW, regionH);
+            var captured = new Robot().createScreenCapture(bounds);
+            try {
+                return encodeAndRecordScreenshot(captured, bounds.x, bounds.y, request, sessionId, "region screenshot captured");
+            } finally {
+                captured.flush();
+            }
         } catch (Throwable failure) {
             if (failure instanceof VirtualMachineError) throw (VirtualMachineError) failure;
-            var nativeCapture = nativeScreenshotRegion(request.x(), request.y(),
-                    request.x2() - request.x(), request.y2() - request.y());
-            if (nativeCapture != null) return new DesktopCompanionProtocol.Response(true,
-                    "region screenshot captured by native display helper (" + nativeCapture.length + " bytes)",
-                    "image/png", Base64.getEncoder().encodeToString(nativeCapture), null);
+            var nativeCapture = nativeScreenshotRegion(request.x(), request.y(), regionW, regionH);
+            if (nativeCapture != null) {
+                return encodeNativePngOrFallback(nativeCapture, request.x(), request.y(), request, sessionId,
+                        "region screenshot captured by native display helper");
+            }
             if (failure instanceof Exception exception) throw exception;
             throw new IllegalStateException(failure.getMessage() == null ? "region desktop capture failed" : failure.getMessage(), failure);
         }
     }
 
-    private DesktopCompanionProtocol.Response encodeScreenshot(BufferedImage image, String description) throws IOException {
-        var output = new java.io.ByteArrayOutputStream();
-        if (!ImageIO.write(image, "png", output)) throw new IOException("PNG encoder is unavailable");
-        var data = output.toByteArray();
-        if (data.length == 0 || data.length > MAX_SCREENSHOT_BYTES) throw new IOException("screenshot exceeds 8 MiB");
-        return new DesktopCompanionProtocol.Response(true, description + " (" + data.length + " bytes)",
-                "image/png", Base64.getEncoder().encodeToString(data), null);
+    private DesktopCompanionProtocol.Response encodeNativePngOrFallback(byte[] pngBytes, int originX, int originY,
+                                                                        DesktopCompanionProtocol.Request request,
+                                                                        String sessionId, String description) throws IOException {
+        try {
+            var decoded = ImageIO.read(new ByteArrayInputStream(pngBytes));
+            if (decoded != null) {
+                try {
+                    return encodeAndRecordScreenshot(decoded, originX, originY, request, sessionId, description);
+                } finally {
+                    decoded.flush();
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return new DesktopCompanionProtocol.Response(true,
+                description + " (" + pngBytes.length + " bytes)",
+                "image/png", Base64.getEncoder().encodeToString(pngBytes), null);
+    }
+
+    private DesktopCompanionProtocol.Response encodeAndRecordScreenshot(BufferedImage image, int originX, int originY,
+                                                                        DesktopCompanionProtocol.Request request,
+                                                                        String sessionId, String description) throws IOException {
+        int maxWidth = request.maxWidth() == null ? DEFAULT_MAX_SCREENSHOT_WIDTH : request.maxWidth();
+        String requestedFormat = request.format() == null || request.format().isBlank()
+                ? "jpeg" : request.format().trim().toLowerCase(Locale.ROOT);
+        int quality = request.quality() == null ? DEFAULT_JPEG_QUALITY : request.quality();
+
+        var encoded = scaleAndEncodeImage(image, originX, originY, maxWidth, requestedFormat, quality);
+        recordViewport(sessionId, encoded.viewport());
+
+        var meta = new LinkedHashMap<String, Object>();
+        meta.put("message", description);
+        meta.put("mime_type", encoded.mimeType());
+        meta.put("bytes", encoded.bytes().length);
+        meta.put("viewport", Map.of(
+                "origin_x", encoded.viewport().originX(),
+                "origin_y", encoded.viewport().originY(),
+                "native_width", encoded.viewport().nativeWidth(),
+                "native_height", encoded.viewport().nativeHeight(),
+                "image_width", encoded.viewport().imageWidth(),
+                "image_height", encoded.viewport().imageHeight(),
+                "scale_x", encoded.viewport().scaleX(),
+                "scale_y", encoded.viewport().scaleY()));
+        return new DesktopCompanionProtocol.Response(true,
+                new String(JsonCodec.write(meta), StandardCharsets.UTF_8),
+                encoded.mimeType(),
+                Base64.getEncoder().encodeToString(encoded.bytes()),
+                null);
+    }
+
+    static EncodedScreenshot scaleAndEncodeImage(BufferedImage source, int originX, int originY,
+                                                 int maxWidth, String format, int quality) throws IOException {
+        int nativeW = Math.max(1, source.getWidth());
+        int nativeH = Math.max(1, source.getHeight());
+        int targetW = nativeW;
+        int targetH = nativeH;
+        if (maxWidth > 0 && nativeW > maxWidth) {
+            targetW = maxWidth;
+            targetH = Math.max(1, (int) Math.round((double) nativeH * maxWidth / nativeW));
+        }
+
+        BufferedImage rgb = new BufferedImage(targetW, targetH, BufferedImage.TYPE_INT_RGB);
+        byte[] data = null;
+        String mimeType = "image/png";
+        try {
+            Graphics2D g = rgb.createGraphics();
+            try {
+                if (targetW != nativeW || targetH != nativeH) {
+                    g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+                    g.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY);
+                }
+                g.drawImage(source, 0, 0, targetW, targetH, null);
+            } finally {
+                g.dispose();
+            }
+
+            if ("jpeg".equalsIgnoreCase(format) || "jpg".equalsIgnoreCase(format)) {
+                data = tryEncodeJpeg(rgb, Math.max(10, Math.min(100, quality)));
+                if (data != null && data.length > 0) {
+                    mimeType = "image/jpeg";
+                }
+            }
+            if (data == null || data.length == 0) {
+                var output = new ByteArrayOutputStream();
+                if (!ImageIO.write(rgb, "png", output)) {
+                    throw new IOException("PNG encoder is unavailable");
+                }
+                data = output.toByteArray();
+                mimeType = "image/png";
+            }
+        } finally {
+            rgb.flush();
+        }
+
+        if (data.length == 0 || data.length > MAX_SCREENSHOT_BYTES) {
+            throw new IOException("screenshot exceeds 8 MiB");
+        }
+        double scaleX = Math.round(((double) nativeW / targetW) * 10000.0) / 10000.0;
+        double scaleY = Math.round(((double) nativeH / targetH) * 10000.0) / 10000.0;
+        var viewport = new ViewportTransform(originX, originY, nativeW, nativeH, targetW, targetH, scaleX, scaleY, Instant.now());
+        return new EncodedScreenshot(data, mimeType, viewport);
+    }
+
+    private static byte[] tryEncodeJpeg(BufferedImage rgb, int qualityPercent) {
+        try {
+            var writers = ImageIO.getImageWritersByFormatName("jpeg");
+            if (!writers.hasNext()) return null;
+            var writer = writers.next();
+            try {
+                var param = writer.getDefaultWriteParam();
+                if (param.canWriteCompressed()) {
+                    param.setCompressionMode(ImageWriteParam.MODE_EXPLICIT);
+                    param.setCompressionQuality(qualityPercent / 100.0f);
+                }
+                var baos = new ByteArrayOutputStream();
+                try (var ios = new MemoryCacheImageOutputStream(baos)) {
+                    writer.setOutput(ios);
+                    writer.write(null, new IIOImage(rgb, null, null), param);
+                    ios.flush();
+                }
+                return baos.toByteArray();
+            } finally {
+                writer.dispose();
+            }
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     private DesktopCompanionProtocol.Response screens() {
@@ -424,41 +575,45 @@ public final class DesktopCompanionServer {
         }
     }
 
-    private DesktopCompanionProtocol.Response click(DesktopCompanionProtocol.Request request) throws AWTException {
-        return click(request, InputEvent.BUTTON1_DOWN_MASK, 1);
-    }
-
-    private DesktopCompanionProtocol.Response click(DesktopCompanionProtocol.Request request, int button, int count) throws AWTException {
+    private DesktopCompanionProtocol.Response click(DesktopCompanionProtocol.Request request, String sessionId,
+                                                    int button, int count) throws AWTException, IOException {
         ensureDisplay();
+        var point = resolvePoint(request, sessionId);
         var robot = new Robot();
-        robot.mouseMove(request.x(), request.y());
+        robot.mouseMove(point[0], point[1]);
         for (var index = 0; index < count; index++) {
             robot.mousePress(button);
             robot.mouseRelease(button);
             if (count > 1 && index + 1 < count) robot.delay(60);
         }
         var label = button == InputEvent.BUTTON3_DOWN_MASK ? "right-clicked" : count > 1 ? "double-clicked" : "clicked";
-        return new DesktopCompanionProtocol.Response(true, label + " " + request.x() + "," + request.y(), null, null, null);
+        var suffix = request.ref() != null && !request.ref().isBlank() ? " (ref=" + request.ref().trim() + ")" : "";
+        return new DesktopCompanionProtocol.Response(true, label + " " + point[0] + "," + point[1] + suffix, null, null, null);
     }
 
-    private DesktopCompanionProtocol.Response move(DesktopCompanionProtocol.Request request) throws AWTException {
+    private DesktopCompanionProtocol.Response move(DesktopCompanionProtocol.Request request, String sessionId)
+            throws AWTException, IOException {
         ensureDisplay();
-        new Robot().mouseMove(request.x(), request.y());
-        return new DesktopCompanionProtocol.Response(true, "moved pointer to " + request.x() + "," + request.y(), null, null, null);
+        var point = resolvePoint(request, sessionId);
+        new Robot().mouseMove(point[0], point[1]);
+        return new DesktopCompanionProtocol.Response(true, "moved pointer to " + point[0] + "," + point[1], null, null, null);
     }
 
-    private DesktopCompanionProtocol.Response drag(DesktopCompanionProtocol.Request request) throws AWTException, InterruptedException {
+    private DesktopCompanionProtocol.Response drag(DesktopCompanionProtocol.Request request, String sessionId)
+            throws AWTException, InterruptedException, IOException {
         ensureDisplay();
+        var start = mapCoordinatePair(request.x(), request.y(), request.coordSpace(), sessionId);
+        var end = mapCoordinatePair(request.x2(), request.y2(), request.coordSpace(), sessionId);
         var robot = new Robot();
         var duration = request.durationMs() == null ? 300 : Math.min(10_000, Math.max(0, request.durationMs()));
-        robot.mouseMove(request.x(), request.y());
+        robot.mouseMove(start[0], start[1]);
         robot.mousePress(InputEvent.BUTTON1_DOWN_MASK);
         try {
             var steps = Math.max(1, duration / 15);
             for (var step = 1; step <= steps; step++) {
                 var fraction = (double) step / steps;
-                var x = (int) Math.round(request.x() + (request.x2() - request.x()) * fraction);
-                var y = (int) Math.round(request.y() + (request.y2() - request.y()) * fraction);
+                var x = (int) Math.round(start[0] + (end[0] - start[0]) * fraction);
+                var y = (int) Math.round(start[1] + (end[1] - start[1]) * fraction);
                 robot.mouseMove(x, y);
                 if (duration > 0) Thread.sleep(Math.max(1, duration / steps));
             }
@@ -466,7 +621,7 @@ public final class DesktopCompanionServer {
             robot.mouseRelease(InputEvent.BUTTON1_DOWN_MASK);
         }
         return new DesktopCompanionProtocol.Response(true,
-                "dragged " + request.x() + "," + request.y() + " to " + request.x2() + "," + request.y2(),
+                "dragged " + start[0] + "," + start[1] + " to " + end[0] + "," + end[1],
                 null, null, null);
     }
 
@@ -489,13 +644,66 @@ public final class DesktopCompanionServer {
         return new DesktopCompanionProtocol.Response(true, "pressed " + request.key(), null, null, null);
     }
 
-    private DesktopCompanionProtocol.Response type(DesktopCompanionProtocol.Request request) throws AWTException {
+    private DesktopCompanionProtocol.Response type(DesktopCompanionProtocol.Request request, String sessionId)
+            throws AWTException, IOException {
         ensureDisplay();
         var robot = new Robot();
-        for (var character : request.text().toCharArray()) {
-            typeCharacter(robot, character);
+        if ((request.ref() != null && !request.ref().isBlank()) || (request.x() != null && request.y() != null)) {
+            var point = resolvePoint(request, sessionId);
+            robot.mouseMove(point[0], point[1]);
+            robot.mousePress(InputEvent.BUTTON1_DOWN_MASK);
+            robot.mouseRelease(InputEvent.BUTTON1_DOWN_MASK);
+            robot.delay(60);
+        }
+        if (Boolean.TRUE.equals(request.clear())) {
+            robot.keyPress(KeyEvent.VK_CONTROL);
+            robot.keyPress(KeyEvent.VK_A);
+            robot.keyRelease(KeyEvent.VK_A);
+            robot.keyRelease(KeyEvent.VK_CONTROL);
+            robot.delay(25);
+            press(robot, KeyEvent.VK_BACK_SPACE, false);
+            robot.delay(25);
+        }
+        if (requiresClipboardPaste(request.text())) {
+            pasteUnicodeViaClipboard(robot, request.text());
+        } else {
+            for (var character : request.text().toCharArray()) {
+                typeCharacter(robot, character);
+            }
         }
         return new DesktopCompanionProtocol.Response(true, "typed " + request.text().length() + " characters", null, null, null);
+    }
+
+    private static boolean requiresClipboardPaste(String text) {
+        for (int i = 0; i < text.length(); i++) {
+            char ch = text.charAt(i);
+            if (ch == '\n' || ch == '\r' || ch == '\t' || ch == ' ') continue;
+            if (ch > 0x7E || KeyEvent.getExtendedKeyCodeForChar(ch) == KeyEvent.VK_UNDEFINED) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void pasteUnicodeViaClipboard(Robot robot, String text) {
+        var clipboard = Toolkit.getDefaultToolkit().getSystemClipboard();
+        String previous = null;
+        try {
+            if (clipboard.isDataFlavorAvailable(DataFlavor.stringFlavor)) {
+                previous = (String) clipboard.getData(DataFlavor.stringFlavor);
+            }
+        } catch (Exception ignored) {
+        }
+        clipboard.setContents(new StringSelection(text), null);
+        robot.delay(25);
+        robot.keyPress(KeyEvent.VK_CONTROL);
+        robot.keyPress(KeyEvent.VK_V);
+        robot.keyRelease(KeyEvent.VK_V);
+        robot.keyRelease(KeyEvent.VK_CONTROL);
+        robot.delay(80);
+        if (previous != null) {
+            try { clipboard.setContents(new StringSelection(previous), null); } catch (Exception ignored) { }
+        }
     }
 
     private DesktopCompanionProtocol.Response clipboardRead() throws IOException, UnsupportedFlavorException {
@@ -517,7 +725,7 @@ public final class DesktopCompanionServer {
     private DesktopCompanionProtocol.Response focus(DesktopCompanionProtocol.Request request) throws IOException, InterruptedException {
         if (!isWindows()) throw new IOException("window focus is currently supported only on Windows");
         var script = "$ErrorActionPreference='Stop'; Add-Type @'\nusing System; using System.Runtime.InteropServices; public static class RcmWindow { [DllImport(\"user32.dll\")] public static extern bool SetForegroundWindow(IntPtr h); [DllImport(\"user32.dll\")] public static extern bool ShowWindow(IntPtr h, int n); }\n'@; $needle=$env:RCM_DESKTOP_WINDOW_TITLE; $p=Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle.Contains($needle) } | Select-Object -First 1; if($null -eq $p){ exit 2 }; [RcmWindow]::ShowWindow($p.MainWindowHandle,9) | Out-Null; if(-not [RcmWindow]::SetForegroundWindow($p.MainWindowHandle)){ exit 3 }";
-        var builder = new ProcessBuilder(powershell7Executable(), "-NoLogo", "-NoProfile", "-NonInteractive",
+        var builder = new ProcessBuilder(powershellExecutable(), "-NoLogo", "-NoProfile", "-NonInteractive",
                 "-ExecutionPolicy", "Bypass", "-Command", script).redirectErrorStream(true);
         builder.environment().keySet().removeIf(DesktopCompanionServer::sensitiveEnvironment);
         builder.environment().put("RCM_DESKTOP_WINDOW_TITLE", request.windowTitle());
@@ -606,8 +814,32 @@ public final class DesktopCompanionServer {
     private static void validate(DesktopCompanionProtocol.Request request, String operation) {
         if (request.operation() == null || request.operation().isBlank()) throw new IllegalArgumentException("desktop operation is required");
         if (operation.equals("launch") && (request.executable() == null || request.executable().isBlank())) throw new IllegalArgumentException("launch executable is required");
+        boolean hasRef = request.ref() != null && !request.ref().isBlank();
         if ((operation.equals("click") || operation.equals("double_click") || operation.equals("right_click") || operation.equals("move"))
-                && (request.x() == null || request.y() == null)) throw new IllegalArgumentException(operation + " requires x/y");
+                && !hasRef && (request.x() == null || request.y() == null)) {
+            throw new IllegalArgumentException(operation + " requires x/y or ref");
+        }
+        if (hasRef && (request.ref().trim().length() > 32 || !request.ref().trim().matches("^e[0-9]{1,6}$"))) {
+            throw new IllegalArgumentException("ref must match e1..e999999 from desktop_observe(operation='ui_tree')");
+        }
+        if (request.maxWidth() != null && (request.maxWidth() < 0 || (request.maxWidth() > 0 && request.maxWidth() < 256) || request.maxWidth() > 16000)) {
+            throw new IllegalArgumentException("max_width must be 0 (native) or between 256 and 16000");
+        }
+        if (request.format() != null && !request.format().isBlank()
+                && !List.of("jpeg", "jpg", "png").contains(request.format().trim().toLowerCase(Locale.ROOT))) {
+            throw new IllegalArgumentException("format must be jpeg or png");
+        }
+        if (request.quality() != null && (request.quality() < 10 || request.quality() > 100)) {
+            throw new IllegalArgumentException("quality must be between 10 and 100");
+        }
+        if (request.coordSpace() != null && !request.coordSpace().isBlank()
+                && !List.of("native", "image").contains(request.coordSpace().trim().toLowerCase(Locale.ROOT))) {
+            throw new IllegalArgumentException("coord_space must be native or image");
+        }
+        if (operation.equals("ui_tree") && request.windowTitle() != null
+                && (request.windowTitle().length() > 512 || request.windowTitle().indexOf('\r') >= 0 || request.windowTitle().indexOf('\n') >= 0)) {
+            throw new IllegalArgumentException("ui_tree window_title must be a single line up to 512 characters");
+        }
         if (operation.equals("drag") && (request.x() == null || request.y() == null || request.x2() == null || request.y2() == null)) throw new IllegalArgumentException("drag requires x/y/x2/y2");
         if (operation.equals("screenshot_region") && (request.x() == null || request.y() == null
                 || request.x2() == null || request.y2() == null || request.x2() <= request.x() || request.y2() <= request.y()
@@ -724,7 +956,7 @@ public final class DesktopCompanionServer {
                     + "$items=@(Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle } "
                     + "| Select-Object Id,ProcessName,MainWindowTitle,MainWindowHandle); "
                     + "if ($null -eq $items) { '[]' } else { @($items) | ConvertTo-Json -Compress }";
-            commands.add(List.of(powershell7Executable(), "-NoLogo", "-NoProfile", "-NonInteractive",
+            commands.add(List.of(powershellExecutable(), "-NoLogo", "-NoProfile", "-NonInteractive",
                     "-ExecutionPolicy", "Bypass", "-Command", script));
         } else {
             commands.add(List.of("wmctrl", "-l", "-x", "-p", "-G"));
@@ -740,6 +972,273 @@ public final class DesktopCompanionServer {
         throw new IOException(isWindows()
                 ? "Windows window enumeration helper is unavailable"
                 : "window enumeration requires wmctrl or xdotool");
+    }
+
+    private DesktopCompanionProtocol.Response uiTree(DesktopCompanionProtocol.Request request, String sessionId) throws IOException {
+        String rawJson;
+        if (isWindows()) {
+            var script = ""
+                    + "$ErrorActionPreference='Stop'; "
+                    + "Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes; "
+                    + "Add-Type @'\nusing System; using System.Runtime.InteropServices; public static class RcmFg { [DllImport(\"user32.dll\")] public static extern IntPtr GetForegroundWindow(); }\n'@; "
+                    + "$needle=$env:RCM_DESKTOP_WINDOW_TITLE; "
+                    + "$hwnd=[IntPtr]::Zero; "
+                    + "if (-not [string]::IsNullOrWhiteSpace($needle)) { "
+                    + "  $p=Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -and $_.MainWindowTitle.IndexOf($needle,[StringComparison]::OrdinalIgnoreCase) -ge 0 } | Select-Object -First 1; "
+                    + "  if ($null -ne $p) { $hwnd=$p.MainWindowHandle } "
+                    + "} else { $hwnd=[RcmFg]::GetForegroundWindow() }; "
+                    + "if ($hwnd -eq [IntPtr]::Zero) { '{\"window_title\":\"\",\"elements\":[]}' ; exit 0 }; "
+                    + "$root=[System.Windows.Automation.AutomationElement]::FromHandle($hwnd); "
+                    + "if ($null -eq $root) { '{\"window_title\":\"\",\"elements\":[]}' ; exit 0 }; "
+                    + "$wTitle=[string]$root.Current.Name; "
+                    + "$walker=[System.Windows.Automation.TreeWalker]::ControlViewWalker; "
+                    + "$q=New-Object System.Collections.Generic.Queue[object]; "
+                    + "$q.Enqueue(@{el=$root;d=0}); "
+                    + "$list=New-Object System.Collections.Generic.List[object]; "
+                    + "$visited=0; "
+                    + "while ($q.Count -gt 0 -and $list.Count -lt 120 -and $visited -lt 900) { "
+                    + "  $item=$q.Dequeue(); $el=$item.el; $d=[int]$item.d; $visited++; "
+                    + "  try { "
+                    + "    $c=$el.Current; "
+                    + "    if ($d -gt 0 -and -not $c.IsOffscreen) { "
+                    + "      $r=$c.BoundingRectangle; "
+                    + "      if (-not $r.IsEmpty -and $r.Width -ge 2 -and $r.Height -ge 2) { "
+                    + "        $role=[string]$c.ControlType.ProgrammaticName -replace '^ControlType\\.',''; "
+                    + "        $nm=[string]$c.Name; $aid=[string]$c.AutomationId; "
+                    + "        if (-not [string]::IsNullOrWhiteSpace($nm) -or -not [string]::IsNullOrWhiteSpace($aid) -or $role -match 'Button|Edit|Document|CheckBox|RadioButton|ComboBox|MenuItem|TabItem|Hyperlink|ListItem|TreeItem|Slider') { "
+                    + "          $list.Add([ordered]@{role=$role;name=$nm;automation_id=$aid;enabled=[bool]$c.IsEnabled;x=[int][Math]::Round($r.X);y=[int][Math]::Round($r.Y);width=[int][Math]::Round($r.Width);height=[int][Math]::Round($r.Height)}) "
+                    + "        } "
+                    + "      } "
+                    + "    }; "
+                    + "    if ($d -lt 7) { "
+                    + "      $ch=$walker.GetFirstChild($el); "
+                    + "      while ($null -ne $ch -and $q.Count -lt 600) { $q.Enqueue(@{el=$ch;d=($d+1)}); $ch=$walker.GetNextSibling($ch) } "
+                    + "    } "
+                    + "  } catch {} "
+                    + "}; "
+                    + "[ordered]@{window_title=$wTitle;elements=$list} | ConvertTo-Json -Depth 4 -Compress";
+            rawJson = runDesktopHelper(List.of(powershellExecutable(), "-NoLogo", "-NoProfile", "-NonInteractive",
+                    "-ExecutionPolicy", "Bypass", "-Command", script), request.windowTitle(), 8);
+            if (rawJson == null) {
+                throw new IOException("Windows UIAutomation inspection helper failed or timed out");
+            }
+        } else {
+            var pyScript = ""
+                    + "import json, os, sys\n"
+                    + "try:\n"
+                    + "  import pyatspi\n"
+                    + "except Exception:\n"
+                    + "  sys.exit(4)\n"
+                    + "needle = (os.environ.get('RCM_DESKTOP_WINDOW_TITLE') or '').lower()\n"
+                    + "desk = pyatspi.Registry.getDesktop(0)\n"
+                    + "target = None\n"
+                    + "for app in desk:\n"
+                    + "  if not app: continue\n"
+                    + "  for win in app:\n"
+                    + "    if not win: continue\n"
+                    + "    try:\n"
+                    + "      st = win.getState()\n"
+                    + "      title = win.name or ''\n"
+                    + "      if needle and needle in title.lower(): target = win; break\n"
+                    + "      if not needle and st.contains(pyatspi.STATE_ACTIVE): target = win; break\n"
+                    + "    except Exception: pass\n"
+                    + "  if target: break\n"
+                    + "if not target:\n"
+                    + "  print(json.dumps({'window_title':'','elements':[]}))\n"
+                    + "  sys.exit(0)\n"
+                    + "els = []\n"
+                    + "q = [(target, 0)]\n"
+                    + "visited = 0\n"
+                    + "while q and len(els) < 120 and visited < 800:\n"
+                    + "  node, d = q.pop(0); visited += 1\n"
+                    + "  try:\n"
+                    + "    if d > 0:\n"
+                    + "      comp = node.queryComponent()\n"
+                    + "      x, y, w, h = comp.getExtents(pyatspi.DESKTOP_COORDS)\n"
+                    + "      role = node.getRoleName()\n"
+                    + "      nm = node.name or ''\n"
+                    + "      if w >= 2 and h >= 2 and (nm or role in ('push button','text','password text','check box','radio button','combo box','menu item','page tab','link','list item')):\n"
+                    + "        els.append({'role':role,'name':nm,'automation_id':'','enabled':node.getState().contains(pyatspi.STATE_ENABLED),'x':int(x),'y':int(y),'width':int(w),'height':int(h)})\n"
+                    + "    if d < 7:\n"
+                    + "      for i in range(min(node.childCount, 64)):\n"
+                    + "        ch = node.getChildAtIndex(i)\n"
+                    + "        if ch: q.append((ch, d + 1))\n"
+                    + "  except Exception: pass\n"
+                    + "print(json.dumps({'window_title': target.name or '', 'elements': els}))\n";
+            rawJson = runDesktopHelper(List.of("python3", "-c", pyScript), request.windowTitle(), 6);
+            if (rawJson == null) {
+                throw new IOException("Linux UI control tree requires python3-pyatspi in the active desktop session");
+            }
+        }
+        var payload = bindUiSnapshotRefs(sessionId, rawJson);
+        return new DesktopCompanionProtocol.Response(true, payload, "application/json", null, null);
+    }
+
+    String bindUiSnapshotRefs(String sessionId, String rawHelperJson) throws IOException {
+        @SuppressWarnings("unchecked")
+        var parsed = (Map<String, Object>) JsonCodec.read(rawHelperJson.getBytes(StandardCharsets.UTF_8), Map.class);
+        var windowTitle = parsed.get("window_title") == null ? "" : String.valueOf(parsed.get("window_title"));
+        var rawElements = parsed.get("elements") instanceof List<?> list ? list : List.of();
+        var boundElements = new ArrayList<Map<String, Object>>();
+        var refMap = new LinkedHashMap<String, UiRefTarget>();
+        int idx = 1;
+        for (var item : rawElements) {
+            if (!(item instanceof Map<?, ?> m)) continue;
+            if (boundElements.size() >= MAX_UI_TREE_NODES) break;
+            int x = intField(m, "x");
+            int y = intField(m, "y");
+            int w = Math.max(1, intField(m, "width"));
+            int h = Math.max(1, intField(m, "height"));
+            int cx = x + w / 2;
+            int cy = y + h / 2;
+            var ref = "e" + (idx++);
+            var role = strField(m, "role", 64);
+            var name = strField(m, "name", 160);
+            var aid = strField(m, "automation_id", 96);
+            boolean enabled = !(m.get("enabled") instanceof Boolean b) || b;
+
+            refMap.put(ref, new UiRefTarget(cx, cy, role, name));
+            var out = new LinkedHashMap<String, Object>();
+            out.put("ref", ref);
+            out.put("role", role);
+            if (!name.isEmpty()) out.put("name", name);
+            if (!aid.isEmpty()) out.put("automation_id", aid);
+            out.put("enabled", enabled);
+            out.put("bounds", Map.of("x", x, "y", y, "width", w, "height", h));
+            out.put("center", Map.of("x", cx, "y", cy));
+            boundElements.add(out);
+        }
+        storeUiSnapshot(sessionId, new UiSnapshot(Instant.now(), Map.copyOf(refMap)));
+        var envelope = new LinkedHashMap<String, Object>();
+        envelope.put("window_title", windowTitle);
+        envelope.put("count", boundElements.size());
+        envelope.put("elements", boundElements);
+        return new String(JsonCodec.write(envelope), StandardCharsets.UTF_8);
+    }
+
+    private static int intField(Map<?, ?> map, String key) {
+        var val = map.get(key);
+        return val instanceof Number n ? n.intValue() : 0;
+    }
+
+    private static String strField(Map<?, ?> map, String key, int maxLen) {
+        var val = map.get(key);
+        if (val == null) return "";
+        var s = String.valueOf(val).trim();
+        return s.length() <= maxLen ? s : s.substring(0, maxLen) + "...";
+    }
+
+    private static String runDesktopHelper(List<String> command, String windowTitle, long timeoutSeconds) {
+        Process process = null;
+        try {
+            var builder = new ProcessBuilder(command).redirectErrorStream(true);
+            builder.environment().keySet().removeIf(DesktopCompanionServer::sensitiveEnvironment);
+            if (windowTitle != null && !windowTitle.isBlank()) {
+                builder.environment().put("RCM_DESKTOP_WINDOW_TITLE", windowTitle.trim());
+            } else {
+                builder.environment().remove("RCM_DESKTOP_WINDOW_TITLE");
+            }
+            process = builder.start();
+            var bytes = readProcessOutput(process, MAX_WINDOW_METADATA_BYTES + 1, timeoutSeconds);
+            if (bytes == null) {
+                process.destroyForcibly();
+                return null;
+            }
+            if (!process.waitFor(timeoutSeconds, java.util.concurrent.TimeUnit.SECONDS)) {
+                process.destroyForcibly();
+                return null;
+            }
+            if (process.exitValue() != 0 || bytes.length == 0 || bytes.length > MAX_WINDOW_METADATA_BYTES) return null;
+            var output = new String(bytes, StandardCharsets.UTF_8).trim();
+            return output.isEmpty() ? null : output;
+        } catch (Exception ignored) {
+            if (process != null) process.destroyForcibly();
+            return null;
+        }
+    }
+
+    void recordViewport(String sessionId, ViewportTransform viewport) {
+        if (sessionId == null || sessionId.isBlank() || viewport == null) return;
+        var now = Instant.now();
+        lastViewports.entrySet().removeIf(e -> e.getValue().capturedAt().plus(VIEWPORT_TTL).isBefore(now));
+        if (lastViewports.size() >= MAX_VIEWPORT_CACHE && !lastViewports.containsKey(sessionId)) {
+            lastViewports.entrySet().stream()
+                    .min(Comparator.comparing(e -> e.getValue().capturedAt()))
+                    .map(Map.Entry::getKey)
+                    .ifPresent(lastViewports::remove);
+        }
+        lastViewports.put(sessionId, viewport);
+    }
+
+    private void storeUiSnapshot(String sessionId, UiSnapshot snapshot) {
+        if (sessionId == null || sessionId.isBlank() || snapshot == null) return;
+        var now = Instant.now();
+        uiSnapshots.entrySet().removeIf(e -> e.getValue().capturedAt().plus(UI_SNAPSHOT_TTL).isBefore(now));
+        if (uiSnapshots.size() >= MAX_UI_SNAPSHOT_CACHE && !uiSnapshots.containsKey(sessionId)) {
+            uiSnapshots.entrySet().stream()
+                    .min(Comparator.comparing(e -> e.getValue().capturedAt()))
+                    .map(Map.Entry::getKey)
+                    .ifPresent(uiSnapshots::remove);
+        }
+        uiSnapshots.put(sessionId, snapshot);
+    }
+
+    int[] resolvePoint(DesktopCompanionProtocol.Request request, String sessionId) throws IOException {
+        if (request.ref() != null && !request.ref().isBlank()) {
+            var refKey = request.ref().trim();
+            var now = Instant.now();
+            var snapshot = uiSnapshots.get(sessionId);
+            if (snapshot == null || snapshot.capturedAt().plus(UI_SNAPSHOT_TTL).isBefore(now)) {
+                snapshot = uiSnapshots.values().stream()
+                        .filter(s -> !s.capturedAt().plus(UI_SNAPSHOT_TTL).isBefore(now))
+                        .max(Comparator.comparing(UiSnapshot::capturedAt))
+                        .orElse(null);
+            }
+            var target = snapshot == null ? null : snapshot.refs().get(refKey);
+            if (target == null) {
+                throw new IOException("UI element ref '" + refKey
+                        + "' was not found or expired; call desktop_observe(operation='ui_tree') first");
+            }
+            return new int[]{target.centerX(), target.centerY()};
+        }
+        if (request.x() == null || request.y() == null) {
+            throw new IllegalArgumentException("coordinates x/y or ref are required");
+        }
+        return mapCoordinatePair(request.x(), request.y(), request.coordSpace(), sessionId);
+    }
+
+    int[] mapCoordinatePair(int x, int y, String coordSpace, String sessionId) throws IOException {
+        if (coordSpace == null || coordSpace.isBlank() || "native".equalsIgnoreCase(coordSpace.trim())) {
+            return new int[]{x, y};
+        }
+        var now = Instant.now();
+        var vp = lastViewports.get(sessionId);
+        if (vp == null || vp.capturedAt().plus(VIEWPORT_TTL).isBefore(now)) {
+            vp = lastViewports.values().stream()
+                    .filter(v -> !v.capturedAt().plus(VIEWPORT_TTL).isBefore(now))
+                    .max(Comparator.comparing(ViewportTransform::capturedAt))
+                    .orElse(null);
+        }
+        if (vp == null) {
+            throw new IOException("coord_space='image' requires a recent desktop_observe screenshot");
+        }
+        int nativeX = vp.originX() + (int) Math.round(x * vp.scaleX());
+        int nativeY = vp.originY() + (int) Math.round(y * vp.scaleY());
+        return new int[]{nativeX, nativeY};
+    }
+
+    record ViewportTransform(int originX, int originY, int nativeWidth, int nativeHeight,
+                             int imageWidth, int imageHeight, double scaleX, double scaleY,
+                             Instant capturedAt) {
+    }
+
+    record EncodedScreenshot(byte[] bytes, String mimeType, ViewportTransform viewport) {
+    }
+
+    private record UiRefTarget(int centerX, int centerY, String role, String name) {
+    }
+
+    private record UiSnapshot(Instant capturedAt, Map<String, UiRefTarget> refs) {
     }
 
     private static String runWindowEnumerator(List<String> command) {
@@ -815,14 +1314,22 @@ public final class DesktopCompanionServer {
         return System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
     }
 
-    private static String powershell7Executable() throws IOException {
+    private static String powershellExecutable() throws IOException {
         var programFiles = RuntimeEnvironment.get("ProgramFiles");
-        if (programFiles == null || programFiles.isBlank()) throw new IOException("ProgramFiles is not configured");
-        var executable = Path.of(programFiles, "PowerShell", "7", "pwsh.exe");
-        if (!Files.isRegularFile(executable, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
-            throw new IOException("PowerShell 7 is required at " + executable);
+        if (programFiles != null && !programFiles.isBlank()) {
+            var pwsh = Path.of(programFiles, "PowerShell", "7", "pwsh.exe");
+            if (Files.isRegularFile(pwsh, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                return pwsh.toString();
+            }
         }
-        return executable.toString();
+        var systemRoot = RuntimeEnvironment.get("SystemRoot");
+        if (systemRoot != null && !systemRoot.isBlank()) {
+            var winPs = Path.of(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+            if (Files.isRegularFile(winPs, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                return winPs.toString();
+            }
+        }
+        throw new IOException("PowerShell (pwsh.exe or powershell.exe) is required on Windows");
     }
 
     private static final class SessionGuard {

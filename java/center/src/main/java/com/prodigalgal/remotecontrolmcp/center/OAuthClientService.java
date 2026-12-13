@@ -422,6 +422,17 @@ public final class OAuthClientService {
         var key = rawIp == null || rawIp.isBlank() ? "unknown" : rawIp.trim();
         var now = Instant.now();
         var cutoff = now.minusSeconds(DCR_RATE_WINDOW_SECONDS);
+        if (jdbc != null) {
+            // Cluster-wide rate ceiling across all Center replicas in addition
+            // to per-pod IP buckets so horizontal scaling cannot multiply abuse.
+            var globalRecent = jdbc.queryForObject("""
+                    SELECT COUNT(*) FROM rcm_oauth_client
+                     WHERE registration_source = 'dcr' AND created_at >= ?
+                    """, Integer.class, timestamp(cutoff));
+            if (globalRecent != null && globalRecent >= DCR_RATE_LIMIT_PER_WINDOW * 4) {
+                throw new RateLimitException("too many dynamic client registrations; try again later");
+            }
+        }
         var deque = dcrRateBuckets.computeIfAbsent(key, ignored -> new ArrayDeque<>());
         synchronized (deque) {
             while (!deque.isEmpty() && deque.peekFirst().isBefore(cutoff)) {

@@ -2,7 +2,15 @@ import { test, expect } from '@playwright/test'
 
 const baseMachines = Array.from({ length: 50 }, (_, i) => ({ id: `machine-${i}`, name: `机器 ${String(i).padStart(2, '0')}`,
   hostname: `host-${i}`, os: 'linux', arch: 'amd64', version: 'test', default_cwd: '/srv', capabilities: ['files', 'file_transfer'],
-  tags: i === 0 ? ['主力开发机'] : [], description: i === 0 ? '默认测试开发节点' : '', online: true }))
+  tags: i === 0 ? ['主力开发机'] : [], description: i === 0 ? '默认测试开发节点' : '', online: true,
+  telemetry: i === 0 ? {
+    cpu_percent: 23.4,
+    memory_used_bytes: 4 * 1024 * 1024 * 1024,
+    memory_total_bytes: 16 * 1024 * 1024 * 1024,
+    disk_free_bytes: 150 * 1024 * 1024 * 1024,
+    disk_total_bytes: 500 * 1024 * 1024 * 1024,
+    sampled_at: '2026-10-06T05:00:00Z',
+  } : undefined }))
 const entries = Array.from({ length: 55 }, (_, i) => ({ name: `中文${String(i).padStart(2, '0')}.txt`, path: `/srv/中文${String(i).padStart(2, '0')}.txt`,
   type: 'file', bytes: 100, modified_at: '2026-10-06T05:00:00Z', readable: true, writable: true }))
 
@@ -255,9 +263,11 @@ test('machine workbench modal switches overview, files, tasks, and runtime tabs 
   await expect(page.locator('aside[aria-label="机器节点详情"]')).toHaveCount(0)
   await expect(page.locator('dialog')).toHaveCount(0)
 
+  await expect(page.locator('.data-table tbody tr').first().getByLabel('实时资源水位摘要')).toContainText('CPU')
   await page.locator('.data-table tbody tr').first().getByRole('button', { name: '详情', exact: true }).click()
   const dialog = page.locator('dialog')
   await expect(dialog).toBeVisible()
+  await expect(dialog.getByLabel('实时资源水位')).toContainText('23.4%')
   await expect(dialog.getByLabel('AI 语义名片')).toBeVisible()
   await expect(dialog.getByLabel('机器语义标签')).toHaveValue('主力开发机')
   await expect(dialog.getByLabel('机器用途备注')).toHaveValue('默认测试开发节点')

@@ -1,10 +1,13 @@
 package com.prodigalgal.remotecontrolmcp.center;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.prodigalgal.remotecontrolmcp.protocol.AgentRuntimeDescriptor;
+import com.prodigalgal.remotecontrolmcp.protocol.AgentTelemetry;
 import java.time.Instant;
 import java.util.List;
 
-/** Machine projection: identity, capabilities, operator semantic labels and runtime facts. */
+/** Machine projection: identity, capabilities, operator semantic labels, runtime facts and live telemetry. */
+@JsonInclude(JsonInclude.Include.NON_NULL)
 public record MachineView(
         String id,
         String name,
@@ -20,20 +23,29 @@ public record MachineView(
         boolean online,
         AgentRuntimeDescriptor runtime,
         List<String> tags,
-        String description) {
+        String description,
+        AgentTelemetry telemetry) {
 
     public MachineView(String id, String name, String hostId, String hostname, String os, String arch,
                        String version, String defaultCwd, List<String> capabilities,
                        Instant createdAt, Instant lastSeen, boolean online) {
         this(id, name, hostId, hostname, os, arch, version, defaultCwd, capabilities,
-                createdAt, lastSeen, online, AgentRuntimeDescriptor.defaults(), List.of(), "");
+                createdAt, lastSeen, online, AgentRuntimeDescriptor.defaults(), List.of(), "", null);
     }
 
     public MachineView(String id, String name, String hostId, String hostname, String os, String arch,
                        String version, String defaultCwd, List<String> capabilities,
                        Instant createdAt, Instant lastSeen, boolean online, AgentRuntimeDescriptor runtime) {
         this(id, name, hostId, hostname, os, arch, version, defaultCwd, capabilities,
-                createdAt, lastSeen, online, runtime, List.of(), "");
+                createdAt, lastSeen, online, runtime, List.of(), "", null);
+    }
+
+    public MachineView(String id, String name, String hostId, String hostname, String os, String arch,
+                       String version, String defaultCwd, List<String> capabilities,
+                       Instant createdAt, Instant lastSeen, boolean online, AgentRuntimeDescriptor runtime,
+                       List<String> tags, String description) {
+        this(id, name, hostId, hostname, os, arch, version, defaultCwd, capabilities,
+                createdAt, lastSeen, online, runtime, tags, description, null);
     }
 
     public MachineView {

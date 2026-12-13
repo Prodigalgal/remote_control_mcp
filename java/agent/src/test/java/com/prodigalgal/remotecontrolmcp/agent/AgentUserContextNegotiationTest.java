@@ -62,4 +62,55 @@ class AgentUserContextNegotiationTest {
             server.stop(0);
         }
     }
+
+    @Test
+    void telemetryNegotiationUpgradesAndRollsBackCleanly(@TempDir Path stateDir) throws Exception {
+        var acceptsTelemetry = new AtomicBoolean(false);
+        var bodies = new CopyOnWriteArrayList<String>();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/agent/v1/", exchange -> {
+            var body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+            bodies.add(body);
+            var rejected = !acceptsTelemetry.get() && body.contains("\"telemetry\"");
+            var register = exchange.getRequestURI().getPath().endsWith("/register");
+            var response = (rejected ? "{}" : register ? "{\"machine_id\":\"machine\",\"token\":\"test-token\"}"
+                    : "{\"cancel_task_ids\":[]}").getBytes(StandardCharsets.UTF_8);
+            if (acceptsTelemetry.get()) {
+                exchange.getResponseHeaders().set(TransportNegotiation.HEADER_TELEMETRY,
+                        TransportNegotiation.TELEMETRY_VERSION);
+            }
+            exchange.sendResponseHeaders(rejected ? 400 : register ? 201 : 200, response.length);
+            try (var output = exchange.getResponseBody()) { output.write(response); }
+            exchange.close();
+        });
+        server.start();
+        try (var http = HttpClient.newHttpClient()) {
+            var endpoint = URI.create("http://127.0.0.1:" + server.getAddress().getPort());
+            var config = new AgentConfig(endpoint, "test-enrollment", "agent", "host", stateDir.toString(),
+                    List.of("command"), false, stateDir, Duration.ofSeconds(5), 1);
+            var client = new AgentTransportClient(endpoint, http, Duration.ofSeconds(5), 1L);
+            var sampled = HostTelemetryCollector.sample(stateDir.toString());
+            assertNotNull(sampled);
+            assertTrue(sampled.diskTotalBytes() != null && sampled.diskTotalBytes() > 0);
+            var poll = new PollRequest(List.of(), 1, List.of("command"), config.metadata(), 0L, sampled);
+
+            client.register(config);
+            client.poll("machine", "test-token", poll, false);
+            assertFalse(bodies.getLast().contains("\"telemetry\""));
+
+            acceptsTelemetry.set(true);
+            client.poll("machine", "test-token", poll, false);
+            assertFalse(bodies.getLast().contains("\"telemetry\""));
+            client.poll("machine", "test-token", poll, false);
+            assertTrue(bodies.getLast().contains("\"telemetry\""));
+
+            acceptsTelemetry.set(false);
+            assertEquals(400, assertThrows(CenterTransportException.class,
+                    () -> client.poll("machine", "test-token", poll, false)).statusCode());
+            client.poll("machine", "test-token", poll, false);
+            assertFalse(bodies.getLast().contains("\"telemetry\""));
+        } finally {
+            server.stop(0);
+        }
+    }
 }

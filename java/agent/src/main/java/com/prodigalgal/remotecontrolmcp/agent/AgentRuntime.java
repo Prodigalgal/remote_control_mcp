@@ -77,7 +77,8 @@ public final class AgentRuntime {
         var maxBrowserWorkers = config.maxBrowserWorkers();
         var browserRunning = new AtomicInteger();
         var wakeSignal = new AgentWakeSignal();
-        var wakeClient = AgentWakeClient.startIfEnabled(config, identity, wakeSignal::signal);
+        var wakeClient = transport.supportsWebSocketWake()
+                ? AgentWakeClient.startIfEnabled(config, identity, wakeSignal::signal) : null;
         var executor = Executors.newVirtualThreadPerTaskExecutor();
         try {
             reportPendingUpgradeResult(identity);
@@ -95,9 +96,12 @@ public final class AgentRuntime {
                     var availableCapabilities = availableCapabilities(config.capabilities(),
                             browserRunning.get(), maxBrowserWorkers);
                     var metadata = config.metadata(settings.generation(), settings.maxConcurrency());
+                    var telemetry = HostTelemetryCollector.sample(config.defaultCwd());
+                    var wsReady = wakeClient != null && wakeClient.isConnected();
                     var poll = transport.poll(identity.machineId(), identity.token(),
                             new PollRequest(runningTaskIds, availableSlots, availableCapabilities, metadata,
-                                    settings.generation()));
+                                    settings.generation(), telemetry),
+                            !wsReady);
                     if (poll.config() != null && settings.apply(poll.config())) {
                         LOG.info(() -> "applied Center runtime config generation " + settings.generation()
                                 + ": pollIntervalMs=" + settings.pollInterval().toMillis()
@@ -182,9 +186,16 @@ public final class AgentRuntime {
                         // silently ignored a hot-reloaded interval on every
                         // idle cycle.
                         backoff = settings.pollInterval();
-                        // The Center poll endpoint is always event-driven and
-                        // holds the request until a change or its deadline.
-                        // Do not add a fixed idle sleep after it returns.
+                        if (wsReady) {
+                            // WebSocket wake delivers sub-20ms push notifications.
+                            // Wait boundedly on the wake signal so heartbeats and
+                            // live host telemetry refresh well within the 45s window.
+                            var heartbeatMillis = Math.min(20_000L, Math.max(250L, backoff.toMillis()));
+                            wakeSignal.await(Duration.ofMillis(heartbeatMillis));
+                        }
+                        // When WebSocket is not active, Center's long-poll endpoint
+                        // holds the request until a change or its deadline; do not
+                        // add a fixed idle sleep after it returns.
                     }
                 } catch (CenterTransportException exception) {
                     if ((exception.statusCode() == 401 || exception.statusCode() == 403) && running.isEmpty()) {

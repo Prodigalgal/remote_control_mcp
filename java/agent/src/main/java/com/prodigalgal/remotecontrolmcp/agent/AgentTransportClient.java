@@ -42,6 +42,7 @@ public final class AgentTransportClient implements AgentTransport {
     private final long longPollSeconds;
     private final AtomicBoolean longPollHonored = new AtomicBoolean();
     private final AtomicBoolean userContextSupported = new AtomicBoolean();
+    private final AtomicBoolean telemetrySupported = new AtomicBoolean();
     private volatile String selectedTransport = TransportNegotiation.HTTPS;
 
     public AgentTransportClient(URI centerUrl) {
@@ -116,24 +117,40 @@ public final class AgentTransportClient implements AgentTransport {
                 .POST(HttpRequest.BodyPublishers.ofByteArray(JsonCodec.write(baseline)))
                 .build();
         var response = send(request);
-        observeUserContextSupport(response);
+        observePeerCapabilities(response);
         if (response.statusCode() != 201) {
             throw new CenterTransportException("center registration failed", response.statusCode());
         }
         return JsonCodec.read(response.body(), RegisterResponse.class);
     }
 
+    @Override
+    public boolean supportsWebSocketWake() {
+        return true;
+    }
+
+    @Override
     public PollResponse poll(String machineId, String token, PollRequest poll) throws IOException, InterruptedException {
+        return poll(machineId, token, poll, true);
+    }
+
+    @Override
+    public PollResponse poll(String machineId, String token, PollRequest poll, boolean waitForWork)
+            throws IOException, InterruptedException {
         if (!userContextSupported.get() && poll.metadata().runtime().userContext() != null) {
             var metadata = poll.metadata();
             var baseline = new com.prodigalgal.remotecontrolmcp.protocol.AgentMetadata(metadata.name(), metadata.hostId(),
                     metadata.hostname(), metadata.os(), metadata.arch(), metadata.version(), metadata.defaultCwd(),
                     metadata.capabilities(), metadata.runtime().withoutUserContext());
             poll = new PollRequest(poll.runningTaskIds(), poll.availableSlots(), poll.availableCapabilities(),
-                    baseline, poll.configGeneration());
+                    baseline, poll.configGeneration(), poll.telemetry());
         }
+        if (!telemetrySupported.get() && poll.telemetry() != null) {
+            poll = poll.withoutTelemetry();
+        }
+        var waitMillis = waitForWork ? (longPollSeconds * 1000L) : 0L;
         var endpoint = URI.create(centerUrl.resolve("/agent/v1/poll").toString()
-                + "?wait_ms=" + (longPollSeconds * 1000L));
+                + "?wait_ms=" + waitMillis);
         var request = newRequest(endpoint)
                 .timeout(requestTimeout)
                 .header("Authorization", "Bearer " + token)
@@ -145,7 +162,7 @@ public final class AgentTransportClient implements AgentTransport {
         var response = send(request);
         // Clear support on rejection so a Center rollback is followed by a
         // baseline request on the next normal retry.
-        observeUserContextSupport(response);
+        observePeerCapabilities(response);
         if (response.statusCode() != 200) {
             throw new CenterTransportException("center poll failed", response.statusCode());
         }
@@ -154,10 +171,14 @@ public final class AgentTransportClient implements AgentTransport {
         return JsonCodec.read(response.body(), PollResponse.class);
     }
 
-    private void observeUserContextSupport(HttpResponse<?> response) {
-        userContextSupported.set(response.statusCode() >= 200 && response.statusCode() < 300
+    private void observePeerCapabilities(HttpResponse<?> response) {
+        var ok = response.statusCode() >= 200 && response.statusCode() < 300;
+        userContextSupported.set(ok
                 && response.headers().firstValue(TransportNegotiation.HEADER_USER_CONTEXT)
                 .map(TransportNegotiation.USER_CONTEXT_VERSION::equals).orElse(false));
+        telemetrySupported.set(ok
+                && response.headers().firstValue(TransportNegotiation.HEADER_TELEMETRY)
+                .map(TransportNegotiation.TELEMETRY_VERSION::equals).orElse(false));
     }
 
     @Override

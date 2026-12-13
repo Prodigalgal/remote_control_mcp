@@ -22,7 +22,7 @@ final class AgentWebSocketHandler extends TextWebSocketHandler {
     private final boolean enabled;
 
     AgentWebSocketHandler(AgentRegistry registry, AgentWakeRegistry wakes,
-                         @Value("${rcm.agent-websocket.enabled:false}") boolean enabled) {
+                         @Value("${rcm.agent-websocket.enabled:true}") boolean enabled) {
         this.registry = registry;
         this.wakes = wakes;
         this.enabled = enabled;

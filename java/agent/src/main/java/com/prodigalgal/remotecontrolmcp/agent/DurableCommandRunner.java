@@ -95,10 +95,19 @@ final class DurableCommandRunner implements Runnable {
         Process process = null;
         ProcessResourceSupervisor resourceSupervisor = null;
         TaskProgressFileWatcher progressWatcher = null;
+        ShellSessionManager.Prepared preparedSession = null;
         try {
             if (record == null) {
                 var cwd = AgentPaths.resolveCwd(config, identity.machineId(), task, task.cwd());
-                var started = store.start(task, cwd, TaskLimits.outputBytes(config, task), resourceBudget);
+                var sessionKey = ShellSessionManager.sessionKey(task.env());
+                if (sessionKey != null) {
+                    var probe = new ProcessBuilder(CommandRunner.shellCommand(""));
+                    CommandRunner.cleanEnvironment(probe.environment());
+                    preparedSession = ShellSessionManager.prepare(config.stateDir(), sessionKey,
+                            ShellSessionManager.isCloseRequested(task.env()),
+                            task.command(), cwd, probe.environment(), task.env());
+                }
+                var started = store.start(task, cwd, TaskLimits.outputBytes(config, task), resourceBudget, preparedSession);
                 process = started.process();
                 record = started.record();
             }
@@ -118,9 +127,13 @@ final class DurableCommandRunner implements Runnable {
             if (!record.completed()) {
                 sendState(new TaskUpdateRequest("running", null, null, Instant.now(), null, false));
                 TaskProgressReporter.send(LOG, transport, identity, task,
-                        new TaskProgressUpdate("running", 0, "durable command resumed", null, null, null));
+                        new TaskProgressUpdate("running", 0, "durable command running (pid=" + record.pid() + ")",
+                                record.pid(), null, "pid"));
             }
             var relay = relayOutput(Path.of(record.outputPath()), handle);
+            if (preparedSession != null) {
+                preparedSession.commitAfterRun();
+            }
             // The original Agent may have been interrupted while its watcher
             // still had the child completion callback in flight. Give that
             // atomic record update a short, bounded window before treating a
@@ -180,6 +193,7 @@ final class DurableCommandRunner implements Runnable {
                 }
             }
         } finally {
+            if (preparedSession != null) preparedSession.close();
             if (resourceSupervisor != null) resourceSupervisor.close();
             if (progressWatcher != null) progressWatcher.close();
         }

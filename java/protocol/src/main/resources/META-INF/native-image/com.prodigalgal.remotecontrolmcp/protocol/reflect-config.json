@@ -1,5 +1,6 @@
 [
   {"name":"com.prodigalgal.remotecontrolmcp.protocol.AgentMetadata","allDeclaredConstructors":true,"allDeclaredMethods":true},
+  {"name":"com.prodigalgal.remotecontrolmcp.protocol.AgentTelemetry","allDeclaredConstructors":true,"allDeclaredMethods":true},
   {"name":"com.prodigalgal.remotecontrolmcp.protocol.AgentUserContext","allDeclaredConstructors":true,"allDeclaredMethods":true},
   {"name":"com.prodigalgal.remotecontrolmcp.protocol.ArtifactRequest","allDeclaredConstructors":true,"allDeclaredMethods":true},
   {"name":"com.prodigalgal.remotecontrolmcp.protocol.ArtifactResponse","allDeclaredConstructors":true,"allDeclaredMethods":true},
@@ -16,6 +17,9 @@
   {"name":"com.prodigalgal.remotecontrolmcp.protocol.TaskUpdateRequest","allDeclaredConstructors":true,"allDeclaredMethods":true},
   {"name":"com.prodigalgal.remotecontrolmcp.protocol.TaskProgressUpdate","allDeclaredConstructors":true,"allDeclaredMethods":true},
   {"name":"com.prodigalgal.remotecontrolmcp.protocol.Envelope","allDeclaredConstructors":true,"allDeclaredMethods":true},
+  {"name":"com.prodigalgal.remotecontrolmcp.protocol.FileRequest","allDeclaredConstructors":true,"allDeclaredMethods":true},
+  {"name":"com.prodigalgal.remotecontrolmcp.protocol.FileTransferAction","allDeclaredConstructors":true,"allDeclaredMethods":true},
+  {"name":"com.prodigalgal.remotecontrolmcp.protocol.FileTransferResponse","allDeclaredConstructors":true,"allDeclaredMethods":true},
   {"name":"com.prodigalgal.remotecontrolmcp.protocol.UpgradeArtifact","allDeclaredConstructors":true,"allDeclaredMethods":true},
   {"name":"com.prodigalgal.remotecontrolmcp.protocol.UpgradePlan","allDeclaredConstructors":true,"allDeclaredMethods":true},
   {"name":"com.prodigalgal.remotecontrolmcp.protocol.UpgradeComponentPlan","allDeclaredConstructors":true,"allDeclaredMethods":true},

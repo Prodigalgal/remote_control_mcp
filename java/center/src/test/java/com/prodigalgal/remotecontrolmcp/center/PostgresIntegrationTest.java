@@ -963,6 +963,47 @@ class PostgresIntegrationTest {
         }
     }
 
+    @Test
+    void postgresArtifactStoreStreamsMultiChunkPayloadsAndPersistsTelemetry() throws Exception {
+        var pgStore = new PostgresArtifactStore(jdbc, transactions);
+        var payload = new byte[2 * 1024 * 1024 + 137];
+        for (int i = 0; i < payload.length; i++) {
+            payload[i] = (byte) ((i * 31 + 7) & 0xFF);
+        }
+        var digest = sha256(payload);
+        String key = null;
+        String telemetryMachineId = null;
+        try {
+            key = pgStore.put("task_pg_chunk_it", digest, new ByteArrayInputStream(payload), payload.length);
+            assertTrue(key.startsWith("pg-v1/"));
+            assertArrayEquals(payload, pgStore.read(key));
+            try (var stream = pgStore.open(key)) {
+                assertArrayEquals(payload, stream.readAllBytes());
+            }
+
+            var enrollments = EnrollmentTokenService.forTest("telemetry-it-enroll");
+            var beans = new StaticListableBeanFactory();
+            beans.addBean("jdbc", jdbc);
+            beans.addBean("transactions", transactions);
+            var registry = new AgentRegistry(new CenterTokenConfig(), beans.getBeanProvider(JdbcTemplate.class),
+                    enrollments, beans.getBeanProvider(TransactionTemplate.class));
+            var reg = registry.register(upgradeRegistration("telemetry-it-host", "v0.1.59"), "telemetry-it-enroll");
+            telemetryMachineId = reg.machineId();
+            var telemetry = new com.prodigalgal.remotecontrolmcp.protocol.AgentTelemetry(
+                    24.5, 4L * 1024 * 1024 * 1024, 16L * 1024 * 1024 * 1024,
+                    80L * 1024 * 1024 * 1024, 200L * 1024 * 1024 * 1024, Instant.now());
+            registry.poll(reg.machineId(), reg.token(), new PollRequest(
+                    List.of(), 1, List.of("command"), upgradeRegistration("telemetry-it-host", "v0.1.59").metadata(), 0L, telemetry));
+            var loaded = registry.findMachine(reg.machineId(), Instant.now()).orElseThrow();
+            assertNotNull(loaded.telemetry());
+            assertEquals(24.5, loaded.telemetry().cpuPercent());
+            assertEquals(16L * 1024 * 1024 * 1024, loaded.telemetry().memoryTotalBytes());
+        } finally {
+            if (key != null) pgStore.delete(key);
+            if (telemetryMachineId != null) jdbc.update("DELETE FROM rcm_agent WHERE agent_id = ?", telemetryMachineId);
+        }
+    }
+
     private UpgradeService postgresUpgrades(AgentRegistry registry) {
         var beans = new StaticListableBeanFactory();
         beans.addBean("jdbc", jdbc); beans.addBean("transactions", transactions);

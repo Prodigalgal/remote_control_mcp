@@ -81,3 +81,5 @@ databaseChangeLog:
       file: db/changelog/041-machine-metadata.yaml
   - include:
       file: db/changelog/042-generic-oauth-clients.yaml
+  - include:
+      file: db/changelog/043-telemetry-and-multi-replica.yaml
