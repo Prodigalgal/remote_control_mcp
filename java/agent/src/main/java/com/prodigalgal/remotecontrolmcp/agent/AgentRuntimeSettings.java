@@ -3,12 +3,12 @@ package com.prodigalgal.remotecontrolmcp.agent;
 import com.prodigalgal.remotecontrolmcp.protocol.AgentConfigUpdate;
 import com.prodigalgal.remotecontrolmcp.protocol.JsonCodec;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.time.Duration;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -24,17 +24,22 @@ import java.util.logging.Logger;
 final class AgentRuntimeSettings {
     private static final Logger LOG = Logger.getLogger(AgentRuntimeSettings.class.getName());
     private static final String FILE_NAME = "runtime-config.json";
+    private static final String ENV_TELEMETRY_ENABLED = "REMOTE_CONTROL_MCP_AGENT_TELEMETRY_ENABLED";
 
     private final Path stateDir;
     private final AtomicLong generation;
     private final AtomicReference<Duration> pollInterval;
     private final AtomicInteger maxConcurrency;
+    private final AtomicBoolean telemetryEnabled;
+    private final AtomicInteger telemetryIntervalSeconds;
 
     AgentRuntimeSettings(AgentConfig base) {
         this.stateDir = base.stateDir().toAbsolutePath().normalize();
         this.generation = new AtomicLong(0L);
         this.pollInterval = new AtomicReference<>(base.pollInterval());
         this.maxConcurrency = new AtomicInteger(base.maxConcurrency());
+        this.telemetryEnabled = new AtomicBoolean(defaultTelemetryEnabled());
+        this.telemetryIntervalSeconds = new AtomicInteger(AgentConfigUpdate.DEFAULT_TELEMETRY_INTERVAL_SECONDS);
         load(base);
     }
 
@@ -48,6 +53,14 @@ final class AgentRuntimeSettings {
 
     int maxConcurrency() {
         return maxConcurrency.get();
+    }
+
+    boolean telemetryEnabled() {
+        return telemetryEnabled.get();
+    }
+
+    int telemetryIntervalSeconds() {
+        return telemetryIntervalSeconds.get();
     }
 
     boolean apply(AgentConfigUpdate update) throws IOException {
@@ -71,6 +84,12 @@ final class AgentRuntimeSettings {
         }
         pollInterval.set(Duration.ofMillis(update.pollIntervalMs()));
         maxConcurrency.set(update.maxConcurrency());
+        if (update.telemetryEnabled() != null) {
+            telemetryEnabled.set(update.telemetryEnabled());
+        } else {
+            telemetryEnabled.set(defaultTelemetryEnabled());
+        }
+        telemetryIntervalSeconds.set(update.effectiveTelemetryIntervalSeconds());
         generation.set(update.generation());
         return true;
     }
@@ -85,12 +104,23 @@ final class AgentRuntimeSettings {
             if (update.generation() <= 0) return;
             pollInterval.set(Duration.ofMillis(update.pollIntervalMs()));
             maxConcurrency.set(update.maxConcurrency());
+            if (update.telemetryEnabled() != null) {
+                telemetryEnabled.set(update.telemetryEnabled());
+            }
+            telemetryIntervalSeconds.set(update.effectiveTelemetryIntervalSeconds());
             generation.set(update.generation());
         } catch (Exception exception) {
             LOG.log(Level.WARNING, "ignoring invalid persisted Agent runtime config", exception);
             pollInterval.set(base.pollInterval());
             maxConcurrency.set(base.maxConcurrency());
+            telemetryEnabled.set(defaultTelemetryEnabled());
+            telemetryIntervalSeconds.set(AgentConfigUpdate.DEFAULT_TELEMETRY_INTERVAL_SECONDS);
             generation.set(0L);
         }
+    }
+
+    private static boolean defaultTelemetryEnabled() {
+        var raw = System.getenv(ENV_TELEMETRY_ENABLED);
+        return raw == null || raw.isBlank() || !"false".equalsIgnoreCase(raw.trim());
     }
 }

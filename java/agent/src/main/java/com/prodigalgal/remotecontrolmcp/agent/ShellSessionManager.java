@@ -73,6 +73,18 @@ final class ShellSessionManager {
         return key != null && key.startsWith(INTERNAL_PREFIX);
     }
 
+    /** Return count of non-expired in-memory shell session capsules without disk I/O. */
+    static int activeCount() {
+        var now = Instant.now();
+        int count = 0;
+        for (var entry : MEMORY.values()) {
+            if (entry != null && !isExpired(entry, now)) {
+                count++;
+            }
+        }
+        return count;
+    }
+
     static Prepared prepare(Path stateDir, String sessionKey, boolean closeAfter,
                             String rawCommand, Path fallbackCwd,
                             Map<String, String> baselineEnv,

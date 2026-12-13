@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { AdminApiError, readTaskOutput, type Task } from './api'
 
 const PREVIEW_LIMIT = 64 * 1024
+const LOAD_ALL_LIMIT = 256 * 1024
 const isTerminal = (task: Task) => ['completed', 'failed', 'canceled', 'succeeded'].includes(task.status)
 const legacyDecoder = (encoding: string) => {
   try { return new TextDecoder(encoding === 'auto' ? 'utf-8' : encoding) }
@@ -18,7 +19,15 @@ export function useTaskOutput(token: string, listedTask: Task, enabled: boolean,
   const [live, setLive] = useState(false)
   const [cropped, setCropped] = useState(false)
   const [receivedAt, setReceivedAt] = useState<number | null>(null)
-  const [readRequest, setReadRequest] = useState({ version: 0, reset: false })
+  const [loadedBytes, setLoadedBytes] = useState(0)
+  const [detectedEncoding, setDetectedEncoding] = useState<string | undefined>(undefined)
+  const [decodingError, setDecodingError] = useState(false)
+  const [pendingBytes, setPendingBytes] = useState(0)
+  const [readRequest, setReadRequest] = useState<{ version: number; reset: boolean; drainAll: boolean }>({
+    version: 0,
+    reset: false,
+    drainAll: false,
+  })
   const appliedRequest = useRef(0)
   const cursor = useRef(0)
   const legacyEncoding = encoding === 'auto' ? 'utf-8' : encoding
@@ -41,6 +50,7 @@ export function useTaskOutput(token: string, listedTask: Task, enabled: boolean,
     const controller = new AbortController()
     let retryTimer: number | undefined
     let finishRetry: (() => void) | undefined
+    const drainAll = readRequest.drainAll
     if (appliedRequest.current !== readRequest.version || appliedEncoding.current !== encoding) {
       const reset = readRequest.reset || appliedEncoding.current !== encoding
       appliedRequest.current = readRequest.version
@@ -52,6 +62,10 @@ export function useTaskOutput(token: string, listedTask: Task, enabled: boolean,
         setOutput('')
         setCropped(false)
         setReceivedAt(null)
+        setLoadedBytes(0)
+        setDetectedEncoding(undefined)
+        setDecodingError(false)
+        setPendingBytes(0)
       }
     }
     setLoading(true)
@@ -62,17 +76,17 @@ export function useTaskOutput(token: string, listedTask: Task, enabled: boolean,
       let sequence = taskRef.current.changeSeq ?? 0
       let following = !isTerminal(taskRef.current)
       let trimLeadingBytes = false
+      let drainedBytes = 0
       while (!controller.signal.aborted) {
         try {
-          const page = await readTaskOutput(token, listedTask.id, cursor.current, 16 * 1024,
+          const chunkLimit = drainAll ? 64 * 1024 : 16 * 1024
+          const page = await readTaskOutput(token, listedTask.id, cursor.current, chunkLimit,
             { waitMs, changeSeq: sequence, sourceEncoding: encoding, signal: controller.signal })
           if (controller.signal.aborted) return
           if (page.task) {
             setSnapshot(page.task)
             following ||= !isTerminal(page.task)
-            // Open a noisy running command at its recent output rather than
-            // downloading its entire history before showing current activity.
-            if (!loaded.current && (page.encoding === 'UTF-8' || legacyEncoding === 'utf-8')
+            if (!loaded.current && !drainAll && (page.encoding === 'UTF-8' || legacyEncoding === 'utf-8')
               && !isTerminal(page.task) && page.task.outputBytes > PREVIEW_LIMIT) {
               cursor.current = page.task.outputBytes - PREVIEW_LIMIT
               decoder.current = legacyDecoder(encoding)
@@ -82,6 +96,9 @@ export function useTaskOutput(token: string, listedTask: Task, enabled: boolean,
               continue
             }
           }
+          if (page.sourceEncoding) setDetectedEncoding(page.sourceEncoding)
+          setDecodingError(Boolean(page.decodingError))
+          setPendingBytes(page.pendingBytes ?? 0)
           const terminal = page.task ? isTerminal(page.task) : isTerminal(taskRef.current)
           const unread = page.encoding === 'UTF-8' ? page.more
             : page.task ? page.nextCursor < page.task.outputBytes : page.more
@@ -94,15 +111,16 @@ export function useTaskOutput(token: string, listedTask: Task, enabled: boolean,
               bytes = bytes.subarray(start)
               trimLeadingBytes = false
             }
-            // Older Centers expose raw bytes only. Current Centers return
-            // normalized UTF-8 text; never decode that text a second time.
             text = decoder.current.decode(bytes, { stream: !terminal || unread })
           }
+          const advanced = Math.max(0, page.nextCursor - cursor.current)
+          drainedBytes += advanced
           if (text) {
             setOutput((previous) => {
               const combined = previous + text
-              if (!following || combined.length <= PREVIEW_LIMIT) return combined
-              let start = combined.length - PREVIEW_LIMIT
+              const cap = drainAll ? LOAD_ALL_LIMIT : PREVIEW_LIMIT
+              if (!following || combined.length <= cap) return combined
+              let start = combined.length - cap
               const first = combined.charCodeAt(start)
               if (first >= 0xdc00 && first <= 0xdfff) start++
               return combined.slice(start)
@@ -113,20 +131,21 @@ export function useTaskOutput(token: string, listedTask: Task, enabled: boolean,
             setReceivedAt(Date.now())
           }
           cursor.current = page.nextCursor
+          setLoadedBytes(page.nextCursor)
           loaded.current = true
           setMore(unread)
-          setLoading(false)
           setError(page.decodingError ? '部分字节无法按当前源编码解码，请切换源编码重新读取；原始输出仍保留。' : '')
-          // Older Centers return a finite page without a task snapshot. Keep
-          // manual reading compatible and never turn that into a tight poll.
+          if (drainAll && unread && drainedBytes < LOAD_ALL_LIMIT && advanced > 0) {
+            waitMs = 0
+            continue
+          }
+          setLoading(false)
           if (!page.task || !following || (terminal && !unread)) {
             setLive(false)
             return
           }
           sequence = page.task.changeSeq ?? 0
           setLive(!terminal)
-          // A truncated running task can report more=true without additional
-          // retained bytes. Only the byte cursor decides whether to drain.
           waitMs = unread ? 0 : 25_000
         } catch (failure) {
           if (controller.signal.aborted) return
@@ -156,7 +175,9 @@ export function useTaskOutput(token: string, listedTask: Task, enabled: boolean,
 
   return {
     task, output, more, loading, error, live, cropped, receivedAt,
-    refresh: () => setReadRequest((current) => ({ version: current.version + 1, reset: true })),
-    loadMore: () => setReadRequest((current) => ({ version: current.version + 1, reset: false })),
+    loadedBytes, detectedEncoding, decodingError, pendingBytes,
+    refresh: () => setReadRequest((current) => ({ version: current.version + 1, reset: true, drainAll: false })),
+    loadMore: () => setReadRequest((current) => ({ version: current.version + 1, reset: false, drainAll: false })),
+    loadAll: () => setReadRequest((current) => ({ version: current.version + 1, reset: false, drainAll: true })),
   }
 }

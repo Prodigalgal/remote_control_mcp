@@ -153,7 +153,11 @@ public final class AdminController {
                                                          @RequestParam(defaultValue = "50") int limit) {
         return execute(() -> {
             authenticate(authorization);
-            var items = agents.listMachines(offset, limit, java.time.Instant.now());
+            var globalTelemetry = configurations == null || configurations.globalTelemetryEnabled();
+            var items = agents.listMachines(offset, limit, java.time.Instant.now()).stream()
+                    .map(machine -> machine.withTelemetryEnabled(
+                            globalTelemetry && (configurations == null || configurations.effectiveTelemetryEnabled(machine.id()))))
+                    .toList();
             var total = agents.totalCount();
             return ResponseEntity.ok(Map.of("items", items, "offset", offset, "limit", limit,
                     "total", total, "has_more", hasMore(offset, items.size(), total)));
@@ -170,6 +174,9 @@ public final class AdminController {
             authenticate(authorization);
             var body = request == null ? new UpdateMachineMetadataRequest(java.util.List.of(), "") : request;
             var updated = agents.updateMachineMetadata(machineId, body.tags(), body.description());
+            if (configurations != null) {
+                updated = updated.withTelemetryEnabled(configurations.effectiveTelemetryEnabled(updated.id()));
+            }
             if (audit != null) {
                 audit.record("agent.metadata.update", "admin", updated.id(), null, "low", "accepted",
                         "tags=" + updated.tags().size() + ",description_len=" + updated.description().length());
@@ -279,6 +286,36 @@ public final class AdminController {
             if (audit != null) audit.record("agent.config.rollback", "admin", machineId, null, "medium", "accepted",
                     "generation=" + rolledBack.generation());
             return ResponseEntity.ok(rolledBack);
+        });
+    }
+
+    @GetMapping("/telemetry/settings")
+    public CompletableFuture<ResponseEntity<?>> telemetrySettings(
+            @RequestHeader(value = "Authorization", required = false) String authorization) {
+        return execute(() -> {
+            authenticate(authorization);
+            var enabled = configurations == null || configurations.globalTelemetryEnabled();
+            return ResponseEntity.ok(Map.of("enabled", enabled));
+        });
+    }
+
+    @PutMapping("/telemetry/settings")
+    public CompletableFuture<ResponseEntity<?>> updateTelemetrySettings(
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @RequestBody(required = false) UpdateTelemetrySettingsRequest request) {
+        return execute(() -> {
+            authenticate(authorization);
+            if (request == null || request.enabled() == null) {
+                throw new IllegalArgumentException("enabled is required");
+            }
+            var enabled = configurations.setGlobalTelemetryEnabled(request.enabled());
+            if (wakes != null) wakes.signalAll();
+            signalChange();
+            if (audit != null) {
+                audit.record("telemetry.settings.update", "admin", null, null, "low", "accepted",
+                        "global_telemetry_enabled=" + enabled);
+            }
+            return ResponseEntity.ok(Map.of("enabled", enabled));
         });
     }
 
@@ -1055,5 +1092,9 @@ public final class AdminController {
     public record UpdateMachineMetadataRequest(
             @JsonProperty("tags") java.util.List<String> tags,
             @JsonProperty("description") String description) {
+    }
+
+    public record UpdateTelemetrySettingsRequest(
+            @JsonProperty("enabled") Boolean enabled) {
     }
 }

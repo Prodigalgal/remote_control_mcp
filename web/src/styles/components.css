@@ -2515,9 +2515,178 @@ table.permission-matrix tbody tr[data-selected='true'] td:first-child {
   text-overflow: ellipsis;
 }
 
+.telemetry-rss-pill {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  padding: 4px 7px;
+  border-radius: 6px;
+  background: var(--accent-primary-soft);
+  border: 1px solid var(--accent-primary-border);
+  font-size: 10.5px;
+  line-height: 1.1;
+  white-space: nowrap;
+}
+
+.telemetry-rss-pill b {
+  font-weight: 600;
+  color: var(--accent-primary);
+}
+
+.telemetry-agent-strip,
+.task-timing-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.telemetry-mini-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--glass-control-bg);
+  border: 1px solid var(--glass-border-subtle);
+  min-width: 0;
+}
+
+.telemetry-mini-cell strong {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ---- Enhanced Terminal Output Inspector ---- */
+.terminal-status-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.terminal-search-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  flex-shrink: 0;
+}
+
+.terminal-search-input {
+  width: 144px;
+  border: 0;
+  background: transparent;
+  color: #e2e8f0;
+  font-size: 11px;
+  outline: none;
+}
+
+.terminal-search-input::placeholder {
+  color: #64748b;
+}
+
+.terminal-body.is-nowrap {
+  white-space: pre;
+  word-break: normal;
+}
+
+.terminal-body.with-lines {
+  padding: 8px 0;
+}
+
+.terminal-lines {
+  display: flex;
+  flex-direction: column;
+  min-width: max-content;
+}
+
+.terminal-body.is-wrap .terminal-lines {
+  min-width: 0;
+}
+
+.terminal-line {
+  display: flex;
+  align-items: flex-start;
+  padding: 0 12px 0 0;
+}
+
+.terminal-line:hover {
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.terminal-ln {
+  flex: 0 0 44px;
+  padding: 0 10px 0 8px;
+  text-align: right;
+  color: #64748b;
+  user-select: none;
+  font-size: 11px;
+  line-height: 1.68;
+}
+
+.terminal-line-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.terminal-raw-pre {
+  margin: 0;
+  font: inherit;
+  white-space: inherit;
+  word-break: inherit;
+}
+
+/* ---- Detailed Task Input Env & Edit Diff ---- */
+.task-env-table {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--glass-control-bg);
+  border: 1px solid var(--glass-border-subtle);
+  max-height: 140px;
+  overflow-y: auto;
+}
+
+.task-env-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 11.5px;
+}
+
+.task-env-key {
+  color: var(--accent-primary);
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.task-env-val {
+  color: var(--text-secondary);
+  word-break: break-all;
+}
+
+.task-diff-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
 /* ---- Mobile Helpers ---- */
 @media (max-width: 640px) {
-  .telemetry-grid {
+  .telemetry-grid,
+  .telemetry-agent-strip,
+  .task-timing-strip,
+  .task-diff-grid {
     grid-template-columns: 1fr;
   }
   .theme-gallery {

@@ -998,9 +998,30 @@ class PostgresIntegrationTest {
             assertNotNull(loaded.telemetry());
             assertEquals(24.5, loaded.telemetry().cpuPercent());
             assertEquals(16L * 1024 * 1024 * 1024, loaded.telemetry().memoryTotalBytes());
+
+            // Verify Liquibase 044: per-machine telemetry toggle + rollback + global rcm_center_setting override.
+            var configs = new AgentConfigurationService(jdbc, transactions);
+            assertTrue(configs.globalTelemetryEnabled());
+            var c1 = configs.update(telemetryMachineId, new AgentConfigUpdateRequest(1000L, 2, null, false, 90));
+            assertEquals(Boolean.FALSE, c1.telemetryEnabled());
+            assertEquals(90, c1.telemetryIntervalSeconds());
+            assertFalse(configs.effectiveTelemetryEnabled(telemetryMachineId));
+            var c2 = configs.update(telemetryMachineId, new AgentConfigUpdateRequest(1500L, 3, c1.generation(), true, 45));
+            assertTrue(configs.effectiveTelemetryEnabled(telemetryMachineId));
+            var c3 = configs.rollback(telemetryMachineId);
+            assertEquals(Boolean.FALSE, c3.telemetryEnabled());
+            assertEquals(90, c3.telemetryIntervalSeconds());
+            configs.setGlobalTelemetryEnabled(false);
+            assertFalse(configs.globalTelemetryEnabled());
+            configs.setGlobalTelemetryEnabled(true);
+            assertTrue(configs.globalTelemetryEnabled());
         } finally {
             if (key != null) pgStore.delete(key);
-            if (telemetryMachineId != null) jdbc.update("DELETE FROM rcm_agent WHERE agent_id = ?", telemetryMachineId);
+            if (telemetryMachineId != null) {
+                jdbc.update("DELETE FROM rcm_agent_config_history WHERE agent_id = ?", telemetryMachineId);
+                jdbc.update("DELETE FROM rcm_agent WHERE agent_id = ?", telemetryMachineId);
+            }
+            jdbc.update("DELETE FROM rcm_center_setting WHERE setting_key = 'telemetry.enabled'");
         }
     }
 

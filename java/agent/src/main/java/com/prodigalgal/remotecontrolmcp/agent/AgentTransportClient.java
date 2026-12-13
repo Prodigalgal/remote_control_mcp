@@ -43,6 +43,9 @@ public final class AgentTransportClient implements AgentTransport {
     private final AtomicBoolean longPollHonored = new AtomicBoolean();
     private final AtomicBoolean userContextSupported = new AtomicBoolean();
     private final AtomicBoolean telemetrySupported = new AtomicBoolean();
+    private final AtomicBoolean telemetryV2Supported = new AtomicBoolean();
+    private final AtomicBoolean remoteTelemetryEnabled = new AtomicBoolean(true);
+    private volatile Integer lastPollRttMs;
     private volatile String selectedTransport = TransportNegotiation.HTTPS;
 
     public AgentTransportClient(URI centerUrl) {
@@ -114,6 +117,7 @@ public final class AgentTransportClient implements AgentTransport {
                 .header("Authorization", "Bearer " + config.enrollmentToken())
                 .header("Content-Type", "application/json")
                 .header("Accept", "application/json")
+                .header(TransportNegotiation.HEADER_TELEMETRY_V2, TransportNegotiation.TELEMETRY_V2_VERSION)
                 .POST(HttpRequest.BodyPublishers.ofByteArray(JsonCodec.write(baseline)))
                 .build();
         var response = send(request);
@@ -145,8 +149,12 @@ public final class AgentTransportClient implements AgentTransport {
             poll = new PollRequest(poll.runningTaskIds(), poll.availableSlots(), poll.availableCapabilities(),
                     baseline, poll.configGeneration(), poll.telemetry());
         }
-        if (!telemetrySupported.get() && poll.telemetry() != null) {
-            poll = poll.withoutTelemetry();
+        if (poll.telemetry() != null) {
+            if (!telemetrySupported.get() || !remoteTelemetryEnabled.get()) {
+                poll = poll.withoutTelemetry();
+            } else if (!telemetryV2Supported.get()) {
+                poll = poll.withV1Telemetry();
+            }
         }
         var waitMillis = waitForWork ? (longPollSeconds * 1000L) : 0L;
         var endpoint = URI.create(centerUrl.resolve("/agent/v1/poll").toString()
@@ -157,9 +165,15 @@ public final class AgentTransportClient implements AgentTransport {
                 .header("X-Machine-ID", machineId)
                 .header("Content-Type", "application/json")
                 .header("Accept", "application/json")
+                .header(TransportNegotiation.HEADER_TELEMETRY_V2, TransportNegotiation.TELEMETRY_V2_VERSION)
                 .POST(HttpRequest.BodyPublishers.ofByteArray(JsonCodec.write(poll)))
                 .build();
+        var startedNanos = System.nanoTime();
         var response = send(request);
+        if (!waitForWork && response.statusCode() == 200) {
+            var rttMs = (int) Math.min(600_000L, Math.max(0L, Duration.ofNanos(System.nanoTime() - startedNanos).toMillis()));
+            lastPollRttMs = rttMs;
+        }
         // Clear support on rejection so a Center rollback is followed by a
         // baseline request on the next normal retry.
         observePeerCapabilities(response);
@@ -179,6 +193,23 @@ public final class AgentTransportClient implements AgentTransport {
         telemetrySupported.set(ok
                 && response.headers().firstValue(TransportNegotiation.HEADER_TELEMETRY)
                 .map(TransportNegotiation.TELEMETRY_VERSION::equals).orElse(false));
+        telemetryV2Supported.set(ok
+                && response.headers().firstValue(TransportNegotiation.HEADER_TELEMETRY_V2)
+                .map(TransportNegotiation.TELEMETRY_V2_VERSION::equals).orElse(false));
+        if (ok) {
+            var enabledHeader = response.headers().firstValue(TransportNegotiation.HEADER_TELEMETRY_ENABLED);
+            remoteTelemetryEnabled.set(enabledHeader.map(v -> !"false".equalsIgnoreCase(v.trim())).orElse(true));
+        }
+    }
+
+    @Override
+    public boolean remoteTelemetryEnabled() {
+        return remoteTelemetryEnabled.get();
+    }
+
+    @Override
+    public Integer lastPollRttMs() {
+        return lastPollRttMs;
     }
 
     @Override

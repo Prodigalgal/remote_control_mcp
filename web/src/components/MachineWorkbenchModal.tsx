@@ -104,6 +104,8 @@ export function MachineWorkbenchModal({
   const [savingConfig, setSavingConfig] = useState(false)
   const [pollIntervalMs, setPollIntervalMs] = useState(1000)
   const [maxConcurrency, setMaxConcurrency] = useState(4)
+  const [telemetryEnabledDraft, setTelemetryEnabledDraft] = useState(true)
+  const [telemetryIntervalDraft, setTelemetryIntervalDraft] = useState(30)
   const [configLoadedForId, setConfigLoadedForId] = useState('')
 
   useEffect(() => {
@@ -143,6 +145,8 @@ export function MachineWorkbenchModal({
       setConfig(cfg)
       setPollIntervalMs(cfg.pollIntervalMs)
       setMaxConcurrency(cfg.maxConcurrency)
+      setTelemetryEnabledDraft(cfg.telemetryEnabled)
+      setTelemetryIntervalDraft(cfg.telemetryIntervalSeconds)
       setConfigLoadedForId(mId)
     } catch (err) {
       notify(err instanceof Error ? err.message : '获取运行时参数失败', 'error')
@@ -302,8 +306,13 @@ export function MachineWorkbenchModal({
         poll_interval_ms: Number(pollIntervalMs),
         max_concurrency: Number(maxConcurrency),
         expected_generation: config?.generation,
+        telemetry_enabled: telemetryEnabledDraft,
+        telemetry_interval_seconds: Number(telemetryIntervalDraft),
       })
       setConfig(updated)
+      setTelemetryEnabledDraft(updated.telemetryEnabled)
+      setTelemetryIntervalDraft(updated.telemetryIntervalSeconds)
+      onMachineUpdated?.({ ...machine, telemetryEnabled: updated.telemetryEnabled })
       notify(`运行时参数已更新至代际 g${updated.generation}`, 'success')
       onRefresh?.()
     } catch (err) {
@@ -325,6 +334,9 @@ export function MachineWorkbenchModal({
       setConfig(res)
       setPollIntervalMs(res.pollIntervalMs)
       setMaxConcurrency(res.maxConcurrency)
+      setTelemetryEnabledDraft(res.telemetryEnabled)
+      setTelemetryIntervalDraft(res.telemetryIntervalSeconds)
+      onMachineUpdated?.({ ...machine, telemetryEnabled: res.telemetryEnabled })
       notify(`已成功回滚至代际 g${res.generation}`, 'success')
       onRefresh?.()
     } catch (err) {
@@ -506,8 +518,13 @@ export function MachineWorkbenchModal({
             </div>
           </div>
 
-          {/* Live Host Telemetry Watermarks */}
-          <TelemetryCard telemetry={machine.telemetry} online={machine.online} />
+          {/* Live Host & Agent Telemetry Watermarks */}
+          <TelemetryCard
+            telemetry={machine.telemetry}
+            online={machine.online}
+            telemetryEnabled={machine.telemetryEnabled}
+            onConfigureTelemetry={() => setTab('runtime')}
+          />
 
           {/* Balanced 2-Column Identity & Runtime Quotas */}
           <div className="machine-modal-grid">
@@ -895,6 +912,46 @@ export function MachineWorkbenchModal({
                     />
                     <span className="pane-subtitle" style={{ marginTop: 3, display: 'block' }}>
                       控制该节点同时执行的命令/文件任务并发数，提交后采用乐观锁代际校验安全下发。
+                    </span>
+                  </div>
+
+                  <div className="setting-row" style={{ padding: '8px 0', borderTop: '1px solid var(--glass-border-subtle)' }}>
+                    <div>
+                      <div className="setting-row-title">实时遥测上报</div>
+                      <div className="setting-row-desc">
+                        关闭后该节点立刻停止采集 CPU/内存/Agent RSS 与运行时指标（零额外系统调用）
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={telemetryEnabledDraft}
+                      aria-label="切换单机遥测上报"
+                      className="glass-switch"
+                      onClick={() => setTelemetryEnabledDraft((value) => !value)}
+                    >
+                      <span className="glass-switch-thumb" />
+                    </button>
+                  </div>
+
+                  <div className="form-group" style={{ marginBottom: 0 }}>
+                    <label className="form-label" htmlFor="wb-telemetry-interval">
+                      遥测采样间隔 (秒)
+                    </label>
+                    <input
+                      id="wb-telemetry-interval"
+                      type="number"
+                      className="form-input tabular"
+                      min={15}
+                      max={300}
+                      step={5}
+                      disabled={!telemetryEnabledDraft}
+                      value={telemetryIntervalDraft}
+                      onChange={(event) => setTelemetryIntervalDraft(Number(event.target.value))}
+                      required
+                    />
+                    <span className="pane-subtitle" style={{ marginTop: 3, display: 'block' }}>
+                      范围 15–300 秒（默认 30 秒），调大可进一步降低采样频率。
                     </span>
                   </div>
 

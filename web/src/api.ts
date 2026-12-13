@@ -12,6 +12,7 @@ export type Machine = {
   description: string
   runtime?: AgentRuntimeDescriptor
   telemetry?: AgentTelemetry
+  telemetryEnabled?: boolean
   createdAt?: string
   lastSeen?: string
   online: boolean
@@ -24,6 +25,21 @@ export type AgentTelemetry = {
   diskFreeBytes?: number
   diskTotalBytes?: number
   sampledAt?: string
+  agentRssBytes?: number
+  agentHeapUsedBytes?: number
+  agentHeapCommittedBytes?: number
+  agentCpuPercent?: number
+  agentUptimeSeconds?: number
+  agentThreads?: number
+  hostLoad1m?: number
+  hostCpuCores?: number
+  hostUptimeSeconds?: number
+  activeTasks?: number
+  shellSessions?: number
+  wakeTransport?: 'websocket' | 'long_poll' | string
+  pollRttMs?: number
+  gcCount?: number
+  gcTimeMs?: number
 }
 
 export type AgentRuntimeDescriptor = {
@@ -61,6 +77,8 @@ export type AgentConfig = {
   generation: number
   pollIntervalMs: number
   maxConcurrency: number
+  telemetryEnabled: boolean
+  telemetryIntervalSeconds: number
 }
 
 export type Task = {
@@ -95,6 +113,11 @@ export type Task = {
   laneMode?: string
   risk?: string
   contractExpiresAt?: string
+  executionSessionId?: string
+  resultChannel?: string
+  env?: Record<string, string>
+  desktop?: Record<string, unknown>
+  fileTransfer?: Record<string, unknown>
 }
 
 export type TaskOutputPage = {
@@ -288,6 +311,7 @@ function mapMachine(item: Record<string, unknown>): Machine {
     description: typeof item.description === 'string' ? item.description : '',
     runtime: mapRuntime(item.runtime),
     telemetry: mapTelemetry(item.telemetry),
+    telemetryEnabled: item.telemetry_enabled === undefined ? undefined : Boolean(item.telemetry_enabled),
     createdAt: item.created_at as string | undefined,
     lastSeen: item.last_seen as string | undefined,
     online: Boolean(item.online),
@@ -369,6 +393,23 @@ function mapTelemetry(value: unknown): AgentTelemetry | undefined {
   const memoryTotalBytes = readNum(item.memory_total_bytes)
   const diskFreeBytes = readNum(item.disk_free_bytes)
   const diskTotalBytes = readNum(item.disk_total_bytes)
+  const agentRssBytes = readNum(item.agent_rss_bytes)
+  const agentHeapUsedBytes = readNum(item.agent_heap_used_bytes)
+  const agentHeapCommittedBytes = readNum(item.agent_heap_committed_bytes)
+  const agentCpuPercent = readNum(item.agent_cpu_percent)
+  const agentUptimeSeconds = readNum(item.agent_uptime_seconds)
+  const agentThreads = readNum(item.agent_threads)
+  const hostLoad1m = readNum(item.host_load_1m)
+  const hostCpuCores = readNum(item.host_cpu_cores)
+  const hostUptimeSeconds = readNum(item.host_uptime_seconds)
+  const activeTasks = readNum(item.active_tasks)
+  const shellSessions = readNum(item.shell_sessions)
+  const wakeTransport = typeof item.wake_transport === 'string' && item.wake_transport.trim()
+    ? item.wake_transport.trim()
+    : undefined
+  const pollRttMs = readNum(item.poll_rtt_ms)
+  const gcCount = readNum(item.gc_count)
+  const gcTimeMs = readNum(item.gc_time_ms)
   const sampledAt = typeof item.sampled_at === 'string' && item.sampled_at.trim()
     ? item.sampled_at
     : undefined
@@ -378,6 +419,7 @@ function mapTelemetry(value: unknown): AgentTelemetry | undefined {
     && memoryTotalBytes === undefined
     && diskFreeBytes === undefined
     && diskTotalBytes === undefined
+    && agentRssBytes === undefined
   ) {
     return undefined
   }
@@ -388,6 +430,21 @@ function mapTelemetry(value: unknown): AgentTelemetry | undefined {
     diskFreeBytes,
     diskTotalBytes,
     sampledAt,
+    agentRssBytes,
+    agentHeapUsedBytes,
+    agentHeapCommittedBytes,
+    agentCpuPercent,
+    agentUptimeSeconds,
+    agentThreads,
+    hostLoad1m,
+    hostCpuCores,
+    hostUptimeSeconds,
+    activeTasks,
+    shellSessions,
+    wakeTransport,
+    pollRttMs,
+    gcCount,
+    gcTimeMs,
   }
 }
 
@@ -426,10 +483,15 @@ function mapAgentConfig(body: Record<string, unknown>): AgentConfig {
   const generation = Number(body.generation ?? 0)
   const configuredPoll = Number(body.poll_interval_ms ?? 5000)
   const configuredConcurrency = Number(body.max_concurrency ?? 1)
+  const configuredInterval = Number(body.telemetry_interval_seconds ?? 30)
   return {
     generation,
     pollIntervalMs: configuredPoll >= 250 ? configuredPoll : 5000,
     maxConcurrency: configuredConcurrency >= 1 ? configuredConcurrency : 1,
+    telemetryEnabled: body.telemetry_enabled === undefined ? true : Boolean(body.telemetry_enabled),
+    telemetryIntervalSeconds: Number.isFinite(configuredInterval) && configuredInterval >= 15 && configuredInterval <= 300
+      ? Math.trunc(configuredInterval)
+      : 30,
   }
 }
 
@@ -438,7 +500,17 @@ export async function getMachineConfig(token: string, machineId: string): Promis
   return mapAgentConfig(body)
 }
 
-export async function updateMachineConfig(token: string, machineId: string, payload: { poll_interval_ms?: number; max_concurrency?: number; expected_generation?: number }): Promise<AgentConfig> {
+export async function updateMachineConfig(
+  token: string,
+  machineId: string,
+  payload: {
+    poll_interval_ms?: number
+    max_concurrency?: number
+    expected_generation?: number
+    telemetry_enabled?: boolean
+    telemetry_interval_seconds?: number
+  },
+): Promise<AgentConfig> {
   const body = await request<Record<string, unknown>>(`/api/v1/admin/machines/${encodeURIComponent(machineId)}/config`, token, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
@@ -450,6 +522,20 @@ export async function updateMachineConfig(token: string, machineId: string, payl
 export async function rollbackMachineConfig(token: string, machineId: string): Promise<AgentConfig> {
   const body = await request<Record<string, unknown>>(`/api/v1/admin/machines/${encodeURIComponent(machineId)}/config/rollback`, token, { method: 'POST' })
   return mapAgentConfig(body)
+}
+
+export async function getTelemetrySettings(token: string): Promise<{ enabled: boolean }> {
+  const body = await request<Record<string, unknown>>('/api/v1/admin/telemetry/settings', token)
+  return { enabled: body.enabled === undefined ? true : Boolean(body.enabled) }
+}
+
+export async function updateTelemetrySettings(token: string, enabled: boolean): Promise<{ enabled: boolean }> {
+  const body = await request<Record<string, unknown>>('/api/v1/admin/telemetry/settings', token, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ enabled }),
+  })
+  return { enabled: body.enabled === undefined ? enabled : Boolean(body.enabled) }
 }
 
 export async function listTasks(token: string): Promise<Task[]> {
@@ -497,6 +583,17 @@ function mapTask(item: Record<string, unknown>): Task {
     laneMode: item.lane_mode as string | undefined,
     risk: item.risk as string | undefined,
     contractExpiresAt: item.contract_expires_at as string | undefined,
+    executionSessionId: item.execution_session_id as string | undefined,
+    resultChannel: item.result_channel as string | undefined,
+    env: item.env && typeof item.env === 'object' && !Array.isArray(item.env)
+      ? Object.fromEntries(Object.entries(item.env as Record<string, unknown>).map(([k, v]) => [k, String(v ?? '')]))
+      : undefined,
+    desktop: item.desktop && typeof item.desktop === 'object' && !Array.isArray(item.desktop)
+      ? item.desktop as Record<string, unknown>
+      : undefined,
+    fileTransfer: item.file_transfer && typeof item.file_transfer === 'object' && !Array.isArray(item.file_transfer)
+      ? item.file_transfer as Record<string, unknown>
+      : undefined,
   }
 }
 

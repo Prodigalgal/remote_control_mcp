@@ -201,7 +201,11 @@ export function MachinesView({
                         </div>
                       </td>
                       <td>
-                        <TelemetryInline telemetry={machine.telemetry} online={machine.online} />
+                        <TelemetryInline
+                          telemetry={machine.telemetry}
+                          online={machine.online}
+                          telemetryEnabled={machine.telemetryEnabled}
+                        />
                       </td>
                       <td>
                         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 3 }}>

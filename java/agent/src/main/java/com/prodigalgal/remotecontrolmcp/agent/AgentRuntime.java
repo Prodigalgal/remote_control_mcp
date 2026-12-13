@@ -96,8 +96,16 @@ public final class AgentRuntime {
                     var availableCapabilities = availableCapabilities(config.capabilities(),
                             browserRunning.get(), maxBrowserWorkers);
                     var metadata = config.metadata(settings.generation(), settings.maxConcurrency());
-                    var telemetry = HostTelemetryCollector.sample(config.defaultCwd());
                     var wsReady = wakeClient != null && wakeClient.isConnected();
+                    var telemetryActive = settings.telemetryEnabled() && transport.remoteTelemetryEnabled();
+                    var telemetry = telemetryActive
+                            ? HostTelemetryCollector.sample(config.defaultCwd(), settings.telemetryIntervalSeconds(),
+                                    running.size(), ShellSessionManager.activeCount(),
+                                    wsReady ? "websocket" : "long_poll", transport.lastPollRttMs())
+                            : null;
+                    if (!telemetryActive) {
+                        HostTelemetryCollector.clearCache();
+                    }
                     var poll = transport.poll(identity.machineId(), identity.token(),
                             new PollRequest(runningTaskIds, availableSlots, availableCapabilities, metadata,
                                     settings.generation(), telemetry),
@@ -105,7 +113,12 @@ public final class AgentRuntime {
                     if (poll.config() != null && settings.apply(poll.config())) {
                         LOG.info(() -> "applied Center runtime config generation " + settings.generation()
                                 + ": pollIntervalMs=" + settings.pollInterval().toMillis()
-                                + ", maxConcurrency=" + settings.maxConcurrency());
+                                + ", maxConcurrency=" + settings.maxConcurrency()
+                                + ", telemetryEnabled=" + settings.telemetryEnabled()
+                                + ", telemetryIntervalSeconds=" + settings.telemetryIntervalSeconds());
+                        if (!settings.telemetryEnabled()) {
+                            HostTelemetryCollector.clearCache();
+                        }
                         backoff = settings.pollInterval();
                     }
                     for (var taskId : poll.cancelTaskIds()) {

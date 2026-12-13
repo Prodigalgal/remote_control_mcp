@@ -216,8 +216,13 @@ export function OverviewView({
                       </td>
                       <td>
                         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 3 }}>
-                          {machine.telemetry ? (
-                            <TelemetryInline telemetry={machine.telemetry} online={machine.online} compact />
+                          {machine.telemetryEnabled === false || machine.telemetry ? (
+                            <TelemetryInline
+                              telemetry={machine.telemetry}
+                              online={machine.online}
+                              telemetryEnabled={machine.telemetryEnabled}
+                              compact
+                            />
                           ) : null}
                           <span className="font-mono" style={{ fontSize: '11px', color: 'var(--text-tertiary)' }}>
                             {machine.runtime ? `并发 ${machine.runtime.maxConcurrency} · g${machine.runtime.configGeneration}` : '默认配额'}

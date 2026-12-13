@@ -1,0 +1,14 @@
+{
+  "foreign": {
+    "downcalls": [
+      {
+        "returnType": "void*",
+        "parameterTypes": []
+      },
+      {
+        "returnType": "int",
+        "parameterTypes": ["void*", "void*", "int"]
+      }
+    ]
+  }
+}

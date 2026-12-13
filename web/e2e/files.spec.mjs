@@ -3,12 +3,28 @@ import { test, expect } from '@playwright/test'
 const baseMachines = Array.from({ length: 50 }, (_, i) => ({ id: `machine-${i}`, name: `机器 ${String(i).padStart(2, '0')}`,
   hostname: `host-${i}`, os: 'linux', arch: 'amd64', version: 'test', default_cwd: '/srv', capabilities: ['files', 'file_transfer'],
   tags: i === 0 ? ['主力开发机'] : [], description: i === 0 ? '默认测试开发节点' : '', online: true,
+  telemetry_enabled: true,
   telemetry: i === 0 ? {
     cpu_percent: 23.4,
     memory_used_bytes: 4 * 1024 * 1024 * 1024,
     memory_total_bytes: 16 * 1024 * 1024 * 1024,
     disk_free_bytes: 150 * 1024 * 1024 * 1024,
     disk_total_bytes: 500 * 1024 * 1024 * 1024,
+    agent_rss_bytes: 24 * 1024 * 1024,
+    agent_heap_used_bytes: 6 * 1024 * 1024,
+    agent_heap_committed_bytes: 16 * 1024 * 1024,
+    agent_cpu_percent: 0.2,
+    agent_uptime_seconds: 3665,
+    agent_threads: 14,
+    host_load_1m: 0.42,
+    host_cpu_cores: 8,
+    host_uptime_seconds: 86400,
+    active_tasks: 1,
+    shell_sessions: 2,
+    wake_transport: 'websocket',
+    poll_rtt_ms: 18,
+    gc_count: 4,
+    gc_time_ms: 9,
     sampled_at: '2026-10-06T05:00:00Z',
   } : undefined }))
 const entries = Array.from({ length: 55 }, (_, i) => ({ name: `中文${String(i).padStart(2, '0')}.txt`, path: `/srv/中文${String(i).padStart(2, '0')}.txt`,
@@ -18,6 +34,7 @@ async function setup(page) {
   const machines = baseMachines.map(m => ({ ...m, tags: [...m.tags] }))
   const calls = [], credentials = [], metadataUpdates = [], tasks = new Map(), requests = new Map(); let sequence = 0, loseResponse = false
   let oauthDcrEnabled = true
+  let globalTelemetryEnabled = true
   let oauthClientSeq = 0
   let oauthSecretSeq = 0
   const oauthClients = []
@@ -52,9 +69,30 @@ async function setup(page) {
     if (configMatch) {
       if (request.method() === 'PUT') {
         const body = request.postDataJSON()
-        return json({ generation: (body.expected_generation ?? 1) + 1, poll_interval_ms: body.poll_interval_ms ?? 2000, max_concurrency: body.max_concurrency ?? 4 })
+        const target = machines.find(item => item.id === decodeURIComponent(configMatch[1]))
+        if (target && body.telemetry_enabled !== undefined) target.telemetry_enabled = Boolean(body.telemetry_enabled)
+        return json({
+          generation: (body.expected_generation ?? 1) + 1,
+          poll_interval_ms: body.poll_interval_ms ?? 2000,
+          max_concurrency: body.max_concurrency ?? 4,
+          telemetry_enabled: body.telemetry_enabled ?? true,
+          telemetry_interval_seconds: body.telemetry_interval_seconds ?? 30,
+        })
       }
-      return json({ generation: 2, poll_interval_ms: 1500, max_concurrency: 4 })
+      return json({
+        generation: 2,
+        poll_interval_ms: 1500,
+        max_concurrency: 4,
+        telemetry_enabled: true,
+        telemetry_interval_seconds: 30,
+      })
+    }
+    if (path === '/api/v1/admin/telemetry/settings') {
+      if (request.method() === 'PUT') {
+        const body = request.postDataJSON()
+        globalTelemetryEnabled = Boolean(body.enabled)
+      }
+      return json({ enabled: globalTelemetryEnabled })
     }
     if (path === '/api/v1/admin/releases') return json({ items: [], available: true })
     if (path === '/api/v1/admin/oauth/clients') {
@@ -263,11 +301,12 @@ test('machine workbench modal switches overview, files, tasks, and runtime tabs 
   await expect(page.locator('aside[aria-label="机器节点详情"]')).toHaveCount(0)
   await expect(page.locator('dialog')).toHaveCount(0)
 
-  await expect(page.locator('.data-table tbody tr').first().getByLabel('实时资源水位摘要')).toContainText('CPU')
+  await expect(page.locator('.data-table tbody tr').first().getByLabel('实时资源水位摘要')).toContainText('RSS')
   await page.locator('.data-table tbody tr').first().getByRole('button', { name: '详情', exact: true }).click()
   const dialog = page.locator('dialog')
   await expect(dialog).toBeVisible()
   await expect(dialog.getByLabel('实时资源水位')).toContainText('23.4%')
+  await expect(dialog.getByLabel('Agent 进程诊断遥测')).toContainText('24.0 MB')
   await expect(dialog.getByLabel('AI 语义名片')).toBeVisible()
   await expect(dialog.getByLabel('机器语义标签')).toHaveValue('主力开发机')
   await expect(dialog.getByLabel('机器用途备注')).toHaveValue('默认测试开发节点')
@@ -287,6 +326,8 @@ test('machine workbench modal switches overview, files, tasks, and runtime tabs 
   await dialog.getByRole('tab', { name: /运行时参数/ }).click()
   await expect(dialog.getByLabel('机器运行时参数')).toBeVisible()
   await expect(dialog.locator('#wb-poll-interval')).toHaveValue('1500')
+  await expect(dialog.getByRole('switch', { name: '切换单机遥测上报' })).toHaveAttribute('aria-checked', 'true')
+  await expect(dialog.locator('#wb-telemetry-interval')).toHaveValue('30')
 
   await dialog.getByRole('button', { name: '关闭', exact: true }).click()
   await expect(page.locator('dialog')).toHaveCount(0)
@@ -328,4 +369,12 @@ test('orthogonal themes, dark mode switch, high contrast switch, and clean file 
   // Toggle High Contrast switch independently.
   await page.getByRole('switch', { name: '切换高对比度模式' }).click()
   await expect(page.locator('html')).toHaveAttribute('data-high-contrast', 'true')
+
+  // Toggle Global Telemetry switch remotely.
+  const globalTelemetrySwitch = page.getByRole('switch', { name: '切换全局遥测总开关' })
+  await expect(globalTelemetrySwitch).toHaveAttribute('aria-checked', 'true')
+  await globalTelemetrySwitch.click()
+  await expect(globalTelemetrySwitch).toHaveAttribute('aria-checked', 'false')
+  await globalTelemetrySwitch.click()
+  await expect(globalTelemetrySwitch).toHaveAttribute('aria-checked', 'true')
 })

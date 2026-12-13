@@ -1,5 +1,6 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
+  ActivityIcon,
   EyeIcon,
   EyeOffIcon,
   InfoIcon,
@@ -8,6 +9,7 @@ import {
   MonitorIcon,
   SlidersIcon,
 } from '../icons/Icons'
+import { getTelemetrySettings, updateTelemetrySettings } from '../api'
 import { useTheme } from '../context/ThemeContext'
 import { useToast } from '../components/ToastProvider'
 
@@ -37,6 +39,36 @@ export function SettingsView({
   } = useTheme()
   const [localToken, setLocalToken] = useState(token)
   const [revealed, setRevealed] = useState(false)
+  const [globalTelemetry, setGlobalTelemetry] = useState(true)
+  const [loadingTelemetry, setLoadingTelemetry] = useState(false)
+  const [savingTelemetry, setSavingTelemetry] = useState(false)
+
+  useEffect(() => {
+    if (!token.trim()) return
+    let active = true
+    setLoadingTelemetry(true)
+    void getTelemetrySettings(token)
+      .then((res) => { if (active) setGlobalTelemetry(res.enabled) })
+      .catch(() => { /* Keep default enabled state when older Center lacks endpoint. */ })
+      .finally(() => { if (active) setLoadingTelemetry(false) })
+    return () => { active = false }
+  }, [token])
+
+  const handleToggleGlobalTelemetry = async () => {
+    if (!token.trim() || savingTelemetry) return
+    const next = !globalTelemetry
+    setSavingTelemetry(true)
+    try {
+      const updated = await updateTelemetrySettings(token, next)
+      setGlobalTelemetry(updated.enabled)
+      notify(updated.enabled ? '已全局开启集群实时遥测' : '已全局关闭集群实时遥测（所有在线 Agent 将立即停止采样）', 'success')
+      onRefresh()
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '更新全局遥测开关失败', 'error')
+    } finally {
+      setSavingTelemetry(false)
+    }
+  }
 
   const handleSaveToken = (event: React.FormEvent) => {
     event.preventDefault()
@@ -47,8 +79,9 @@ export function SettingsView({
   return (
     <div className="workspace view-enter">
       <div className="split-grid balanced" style={{ flex: '0 0 auto', alignItems: 'start' }}>
-        {/* Left Column: Session Auth & Scope Note */}
-        <section className="glass-pane" aria-label="Center 访问凭证">
+        {/* Left Column: Session Auth + Global Telemetry Switch */}
+        <div className="stack-col">
+          <section className="glass-pane" aria-label="Center 访问凭证">
           <header className="pane-header">
             <div className="pane-title-group">
               <KeyIcon size={15} style={{ color: 'var(--accent-primary)' }} />
@@ -103,11 +136,46 @@ export function SettingsView({
             <div className="callout">
               <InfoIcon size={15} />
               <span>
-                单台 Agent 的动态运行时参数（心跳间隔、并发槽位与代际回滚）已整合进「机器 → 任意节点气泡窗 → 运行时参数」页签，无需在此重复配置。
+                单台 Agent 的动态运行时参数（心跳间隔、并发槽位、单机遥测开关与代际回滚）已整合进「机器 → 任意节点气泡窗 → 运行时参数」页签。
               </span>
             </div>
           </form>
         </section>
+
+          <section className="glass-pane" aria-label="全局遥测与监控策略">
+            <header className="pane-header">
+              <div className="pane-title-group">
+                <ActivityIcon size={15} style={{ color: 'var(--accent-emerald)' }} />
+                <h2 className="pane-title">全局遥测总开关</h2>
+              </div>
+              <span className={`tag-badge ${globalTelemetry ? 'accent' : ''}`}>
+                {loadingTelemetry ? '读取中…' : globalTelemetry ? '全局开启' : '全局静默'}
+              </span>
+            </header>
+
+            <div className="pane-body" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <div className="setting-row" style={{ borderBottom: 0, padding: 0 }}>
+                <div>
+                  <div className="setting-row-title">集群实时遥测采集</div>
+                  <div className="setting-row-desc">
+                    涵盖宿主机 CPU / 内存 / 磁盘、Agent RSS / 堆 / GC / 线程、唤醒链路与 RTT 延迟。关闭后将通过 WebSocket 瞬间通知所有在线 Agent 停止采样，零重启生效。
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={globalTelemetry}
+                  aria-label="切换全局遥测总开关"
+                  className="glass-switch"
+                  disabled={!token.trim() || savingTelemetry}
+                  onClick={() => void handleToggleGlobalTelemetry()}
+                >
+                  <span className="glass-switch-thumb" />
+                </button>
+              </div>
+            </div>
+          </section>
+        </div>
 
         {/* Right Column: Orthogonal Appearance (Visual Theme × Dark/Light × High Contrast) */}
         <section className="glass-pane" aria-label="外观与无障碍偏好">

@@ -1,0 +1,18 @@
+databaseChangeLog:
+  - changeSet:
+      id: 044-telemetry-control
+      author: remote-control-mcp
+      changes:
+        - addColumn:
+            tableName: rcm_agent_config_history
+            columns:
+              - column:
+                  name: telemetry_enabled
+                  type: boolean
+                  constraints:
+                    nullable: true
+              - column:
+                  name: telemetry_interval_seconds
+                  type: integer
+                  constraints:
+                    nullable: true
