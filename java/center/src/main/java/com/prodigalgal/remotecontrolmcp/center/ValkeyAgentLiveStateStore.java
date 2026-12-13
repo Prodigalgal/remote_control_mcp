@@ -267,7 +267,7 @@ public final class ValkeyAgentLiveStateStore {
                 principal.tokenId(),
                 principal.displayName(),
                 principal.scopes(),
-                principal.configuredToken(),
+                principal.shared(),
                 principal.expiresAt());
         valkey.setEx(key("auth:tok:" + kind + ":" + tokenSha256), JsonCodec.write(cached), ttl);
     }

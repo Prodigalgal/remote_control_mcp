@@ -27,7 +27,7 @@ public final class ValkeyConfig {
 
     @Autowired
     public ValkeyConfig() {
-        this(RuntimeEnvironment.getenv());
+        this(RuntimeEnvironment.snapshot());
     }
 
     public ValkeyConfig(Map<String, String> env) {
