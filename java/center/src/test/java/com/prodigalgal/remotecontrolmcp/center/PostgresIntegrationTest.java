@@ -1151,7 +1151,8 @@ class PostgresIntegrationTest {
                         beans.getBeanProvider(McpAccessService.class),
                         beans.getBeanProvider(ValkeyAgentLiveStateStore.class));
                 var issued = principals.issue(new McpPrincipalService.IssueRequest(
-                        valkeyPrincipalId, "Valkey Token IT", 3600L, Set.of("mcp:read"), Map.of()));
+                        valkeyPrincipalId, "Valkey Token IT", 3600L, Set.of("mcp:read"),
+                        Map.of(valkeyMachineId, Set.of("task_read"))));
                 assertTrue(principals.resolve(issued.token()).isPresent());
                 long hitsBeforeTokenLookup = liveState.cacheHits();
                 assertTrue(principals.resolve(issued.token()).isPresent());
