@@ -1042,6 +1042,141 @@ class PostgresIntegrationTest {
         }
     }
 
+    @Test
+    void valkeyHotTierEliminatesSteadyStateHeartbeatsBuffersStreamingOutputAndRevokesEpochTokens() throws Exception {
+        String valkeyMachineId = null;
+        String valkeyTaskId = null;
+        String valkeyPrincipalId = "valkey_it_principal_" + UUID.randomUUID().toString().replace("-", "");
+        try (var respServer = new ValkeyRespClientTest.EmbeddedRespServer("it-valkey-secret")) {
+            var valkeyCfg = new ValkeyConfig(true, "127.0.0.1", respServer.port(), "", "it-valkey-secret",
+                    1000, 1500, 8, 500L, "rcm:");
+            try (var valkeyClient = new ValkeyRespClient(valkeyCfg)) {
+                var liveState = new ValkeyAgentLiveStateStore(valkeyClient);
+                var outputBuffer = new ValkeyTaskOutputBuffer(valkeyClient);
+
+                var registry = AgentRegistry.forTest("valkey-it-enroll", jdbc, liveState);
+                var regReq = upgradeRegistration("valkey-it-host-" + UUID.randomUUID().toString().substring(0, 8), "v0.1.62");
+                var reg = registry.register(regReq, "valkey-it-enroll");
+                valkeyMachineId = reg.machineId();
+
+                // 1. Tier 1: Heartbeat + live telemetry stays in Valkey memory (rcm_agent.telemetry_json stays NULL!)
+                var tel1 = new com.prodigalgal.remotecontrolmcp.protocol.AgentTelemetry(
+                        11.2, 2_000_000_000L, 8_000_000_000L, 40_000_000_000L, 80_000_000_000L, Instant.now(),
+                        25_000_000L, 5_000_000L, 64_000_000L, 0.1, 100L, 8,
+                        0.2, 2, 3600L, 0, 0, "websocket", 88, 3L, 12L);
+                registry.pollHeartbeat(valkeyMachineId, reg.token(),
+                        new PollRequest(List.of(), 1, List.of("command"), regReq.metadata(), 0L, tel1), true);
+                var pgTelemetryNull = jdbc.queryForObject(
+                        "SELECT telemetry_json IS NULL FROM rcm_agent WHERE agent_id = ?",
+                        Boolean.class, valkeyMachineId);
+                assertEquals(Boolean.TRUE, pgTelemetryNull, "live telemetry must stay in Valkey without rewriting rcm_agent.telemetry_json");
+
+                long hitsBeforeSecondBeat = liveState.cacheHits();
+                var tel2 = new com.prodigalgal.remotecontrolmcp.protocol.AgentTelemetry(
+                        19.8, 2_100_000_000L, 8_000_000_000L, 40_000_000_000L, 80_000_000_000L, Instant.now().plusSeconds(30),
+                        26_000_000L, 5_500_000L, 64_000_000L, 0.2, 130L, 8,
+                        0.3, 2, 3630L, 0, 0, "websocket", 74, 4L, 15L);
+                registry.pollHeartbeat(valkeyMachineId, reg.token(),
+                        new PollRequest(List.of(), 1, List.of("command"), regReq.metadata(), 0L, tel2), true);
+                assertTrue(liveState.cacheHits() > hitsBeforeSecondBeat, "second heartbeat must hit Valkey auth cache (0 PG SELECT)");
+
+                var liveMachine = registry.findMachine(valkeyMachineId, Instant.now()).orElseThrow();
+                assertTrue(liveMachine.online());
+                assertNotNull(liveMachine.telemetry());
+                assertEquals(19.8, liveMachine.telemetry().cpuPercent());
+                assertEquals(74, liveMachine.telemetry().pollRttMs());
+
+                // 2. Tier 2: Streaming task output stays in Valkey RAM while running and flushes once on terminal state
+                var beans = new StaticListableBeanFactory();
+                beans.addBean("jdbc", jdbc);
+                beans.addBean("transactions", transactions);
+                beans.addBean("valkey", valkeyClient);
+                beans.addBean("liveState", liveState);
+                beans.addBean("outputBuffer", outputBuffer);
+                var tasks = new TaskService(
+                        registry,
+                        beans.getBeanProvider(JdbcTemplate.class),
+                        beans.getBeanProvider(TransactionTemplate.class),
+                        beans.getBeanProvider(AgentWakeRegistry.class),
+                        beans.getBeanProvider(TaskChangeRegistry.class),
+                        beans.getBeanProvider(ArtifactStore.class),
+                        beans.getBeanProvider(AuditService.class),
+                        beans.getBeanProvider(ExecutionSessionService.class),
+                        beans.getBeanProvider(McpQuotaService.class),
+                        beans.getBeanProvider(ValkeyTaskOutputBuffer.class));
+
+                var created = tasks.create(new CreateTaskRequest(valkeyMachineId,
+                        new TaskCommand("", TaskKind.COMMAND, "command", "echo stream", "/tmp", Map.of(), 60, null, Instant.now()),
+                        "valkey-stream-it"));
+                valkeyTaskId = created.id();
+                var leased = tasks.poll(valkeyMachineId, new PollRequest(List.of(), 1, List.of("command"))).task();
+                tasks.updateState(valkeyMachineId, valkeyTaskId,
+                        new TaskUpdateRequest(TaskStatus.RUNNING, null, null, null, null, false), leased.attempt());
+
+                var c1 = "chunk-1\n".getBytes(StandardCharsets.UTF_8);
+                var c2 = "chunk-2\n".getBytes(StandardCharsets.UTF_8);
+                var c3 = "chunk-3\n".getBytes(StandardCharsets.UTF_8);
+                assertEquals(8L, tasks.appendOutput(valkeyMachineId, valkeyTaskId, 0, c1, leased.attempt()).nextOffset());
+                assertEquals(16L, tasks.appendOutput(valkeyMachineId, valkeyTaskId, 8, c2, leased.attempt()).nextOffset());
+                // Overlapping replay + new bytes
+                var replayAndC3 = "chunk-2\nchunk-3\n".getBytes(StandardCharsets.UTF_8);
+                assertEquals(24L, tasks.appendOutput(valkeyMachineId, valkeyTaskId, 8, replayAndC3, leased.attempt()).nextOffset());
+
+                var pgBytesWhileRunning = jdbc.queryForObject(
+                        "SELECT octet_length(COALESCE(output_data, ''::bytea)) FROM rcm_task_output WHERE task_id = ?",
+                        Integer.class, valkeyTaskId);
+                assertEquals(0, pgBytesWhileRunning, "running task output must not rewrite PostgreSQL rcm_task_output TOAST");
+
+                var liveSlice = tasks.readOutput(valkeyTaskId, 0, 1024);
+                assertEquals("chunk-1\nchunk-2\nchunk-3\n", new String(liveSlice.data(), StandardCharsets.UTF_8));
+
+                tasks.updateState(valkeyMachineId, valkeyTaskId,
+                        new TaskUpdateRequest(TaskStatus.COMPLETED, 0, null, null, null, false), leased.attempt());
+                assertEquals(1L, outputBuffer.terminalFlushes());
+                assertEquals(0L, outputBuffer.length(valkeyTaskId));
+
+                var pgBytesAfterTerminal = jdbc.queryForObject(
+                        "SELECT octet_length(output_data) FROM rcm_task_output WHERE task_id = ?",
+                        Integer.class, valkeyTaskId);
+                assertEquals(24, pgBytesAfterTerminal, "terminal transition must flush complete output once to PostgreSQL");
+                assertEquals("chunk-1\nchunk-2\nchunk-3\n",
+                        new String(tasks.readOutput(valkeyTaskId, 0, 1024).data(), StandardCharsets.UTF_8));
+
+                // 3. Epoch-fenced MCP token cache + instant O(1) revocation
+                var access = new McpAccessService(beans.getBeanProvider(JdbcTemplate.class));
+                beans.addBean("access", access);
+                var principals = new McpPrincipalService(
+                        beans.getBeanProvider(JdbcTemplate.class),
+                        beans.getBeanProvider(TransactionTemplate.class),
+                        beans.getBeanProvider(McpAccessService.class),
+                        beans.getBeanProvider(ValkeyAgentLiveStateStore.class));
+                var issued = principals.issue(new McpPrincipalService.IssueRequest(
+                        valkeyPrincipalId, "Valkey Token IT", 3600L, Set.of("mcp:read"),
+                        Map.of(valkeyMachineId, Set.of("task_read"))));
+                assertTrue(principals.resolve(issued.token()).isPresent());
+                long hitsBeforeTokenLookup = liveState.cacheHits();
+                assertTrue(principals.resolve(issued.token()).isPresent());
+                assertTrue(liveState.cacheHits() > hitsBeforeTokenLookup);
+                assertTrue(principals.revoke(issued.tokenId()));
+                assertTrue(principals.resolve(issued.token()).isEmpty(), "revoked token must be rejected immediately via epoch bump");
+
+                // 4. Circuit-breaker fallback when Valkey drops
+                respServer.close();
+                var fallbackTel = new com.prodigalgal.remotecontrolmcp.protocol.AgentTelemetry(
+                        33.0, 2_200_000_000L, 8_000_000_000L, 40_000_000_000L, 80_000_000_000L, Instant.now().plusSeconds(60));
+                registry.pollHeartbeat(valkeyMachineId, reg.token(),
+                        new PollRequest(List.of(), 1, List.of("command"), regReq.metadata(), 0L, fallbackTel), true);
+                assertTrue(valkeyClient.fallbacksTotal() >= 1);
+                var afterFallback = registry.findMachine(valkeyMachineId, Instant.now()).orElseThrow();
+                assertEquals(33.0, afterFallback.telemetry().cpuPercent());
+            }
+        } finally {
+            if (valkeyTaskId != null) jdbc.update("DELETE FROM rcm_task WHERE task_id = ?", valkeyTaskId);
+            if (valkeyMachineId != null) jdbc.update("DELETE FROM rcm_agent WHERE agent_id = ?", valkeyMachineId);
+            jdbc.update("DELETE FROM rcm_principal WHERE principal_id = ?", valkeyPrincipalId);
+        }
+    }
+
     private UpgradeService postgresUpgrades(AgentRegistry registry) {
         var beans = new StaticListableBeanFactory();
         beans.addBean("jdbc", jdbc); beans.addBean("transactions", transactions);

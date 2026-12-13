@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Function;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -26,16 +27,39 @@ public final class MetricsController {
     private final AuditService audit;
     private final CenterAsyncExecutor async;
     private final ArtifactTransferService transfers;
+    private final ValkeyRespClient valkey;
+    private final ValkeyAgentLiveStateStore liveState;
+    private final ValkeyTaskOutputBuffer outputBuffer;
 
     public MetricsController(CenterTokenConfig tokens, AgentRegistry agents, TaskService tasks,
                              UpgradeService upgrades, AuditService audit, CenterAsyncExecutor async) {
         this(tokens, agents, tasks, upgrades, audit, async, null);
     }
 
-    @Autowired
     public MetricsController(CenterTokenConfig tokens, AgentRegistry agents, TaskService tasks,
                              UpgradeService upgrades, AuditService audit, CenterAsyncExecutor async,
                              ArtifactTransferService transfers) {
+        this(tokens, agents, tasks, upgrades, audit, async, transfers, null, null, null);
+    }
+
+    @Autowired
+    public MetricsController(CenterTokenConfig tokens, AgentRegistry agents, TaskService tasks,
+                             UpgradeService upgrades, AuditService audit, CenterAsyncExecutor async,
+                             ObjectProvider<ArtifactTransferService> transferProvider,
+                             ObjectProvider<ValkeyRespClient> valkeyProvider,
+                             ObjectProvider<ValkeyAgentLiveStateStore> liveStateProvider,
+                             ObjectProvider<ValkeyTaskOutputBuffer> outputBufferProvider) {
+        this(tokens, agents, tasks, upgrades, audit, async,
+                transferProvider == null ? null : transferProvider.getIfAvailable(),
+                valkeyProvider == null ? null : valkeyProvider.getIfAvailable(),
+                liveStateProvider == null ? null : liveStateProvider.getIfAvailable(),
+                outputBufferProvider == null ? null : outputBufferProvider.getIfAvailable());
+    }
+
+    MetricsController(CenterTokenConfig tokens, AgentRegistry agents, TaskService tasks,
+                      UpgradeService upgrades, AuditService audit, CenterAsyncExecutor async,
+                      ArtifactTransferService transfers, ValkeyRespClient valkey,
+                      ValkeyAgentLiveStateStore liveState, ValkeyTaskOutputBuffer outputBuffer) {
         this.tokens = tokens;
         this.agents = agents;
         this.tasks = tasks;
@@ -43,6 +67,9 @@ public final class MetricsController {
         this.audit = audit;
         this.async = async;
         this.transfers = transfers;
+        this.valkey = valkey;
+        this.liveState = liveState;
+        this.outputBuffer = outputBuffer;
     }
 
     @GetMapping(value = "/metrics", produces = "text/plain")
@@ -120,6 +147,23 @@ public final class MetricsController {
             line(builder, "remote_control_mcp_audit_queue_depth", "Events waiting for the asynchronous audit writer.", "gauge", audit.queueDepth());
             line(builder, "remote_control_mcp_audit_events_dropped_total", "Audit events dropped at the bounded queue boundary.", "counter", audit.droppedEvents());
             line(builder, "remote_control_mcp_audit_persist_failures_total", "Audit event persistence failures.", "counter", audit.persistFailures());
+        }
+        if (valkey != null) {
+            line(builder, "remote_control_mcp_valkey_enabled", "1 when the Valkey pure-memory hot-state tier is configured.", "gauge", valkey.isEnabled() ? 1L : 0L);
+            line(builder, "remote_control_mcp_valkey_up", "1 when the Valkey hot-state tier is healthy and circuit is closed.", "gauge", valkey.isHealthy() ? 1L : 0L);
+            line(builder, "remote_control_mcp_valkey_operations_total", "Total RESP commands sent to Valkey.", "counter", valkey.operationsTotal());
+            line(builder, "remote_control_mcp_valkey_errors_total", "Total Valkey socket or protocol errors.", "counter", valkey.errorsTotal());
+            line(builder, "remote_control_mcp_valkey_fallbacks_total", "Total operations transparently fallen back to PostgreSQL.", "counter", valkey.fallbacksTotal());
+            line(builder, "remote_control_mcp_valkey_pubsub_received_total", "Total cross-replica Pub/Sub messages delivered via Valkey.", "counter", valkey.pubSubReceivedTotal());
+        }
+        if (liveState != null) {
+            line(builder, "remote_control_mcp_valkey_cache_hits_total", "Valkey Tier 1 auth and setting cache hits.", "counter", liveState.cacheHits());
+            line(builder, "remote_control_mcp_valkey_cache_misses_total", "Valkey Tier 1 auth and setting cache misses.", "counter", liveState.cacheMisses());
+        }
+        if (outputBuffer != null) {
+            line(builder, "remote_control_mcp_valkey_output_chunks_buffered_total", "Streaming task output chunks buffered in Valkey memory.", "counter", outputBuffer.chunksBuffered());
+            line(builder, "remote_control_mcp_valkey_output_bytes_buffered_total", "Streaming task output bytes buffered in Valkey memory.", "counter", outputBuffer.bytesBuffered());
+            line(builder, "remote_control_mcp_valkey_output_terminal_flushes_total", "Consolidated task output flushes from Valkey to PostgreSQL.", "counter", outputBuffer.terminalFlushes());
         }
         return builder.toString();
     }

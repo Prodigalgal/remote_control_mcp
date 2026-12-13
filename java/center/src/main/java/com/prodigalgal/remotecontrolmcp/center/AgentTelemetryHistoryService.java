@@ -36,17 +36,29 @@ public final class AgentTelemetryHistoryService {
     private static final long PRUNE_INTERVAL_SECONDS = 3600L;
 
     private final JdbcTemplate jdbc;
+    private final ValkeyAgentLiveStateStore liveState;
     private final Map<String, Long> lastBucketByAgent = new ConcurrentHashMap<>();
     private final Map<String, ArrayDeque<TelemetryHistoryPoint>> memory = new ConcurrentHashMap<>();
     private final AtomicLong lastPruneEpochSeconds = new AtomicLong();
 
     @Autowired
+    public AgentTelemetryHistoryService(ObjectProvider<JdbcTemplate> jdbcProvider,
+                                        ObjectProvider<ValkeyAgentLiveStateStore> liveStateProvider) {
+        this(jdbcProvider == null ? null : jdbcProvider.getIfAvailable(),
+                liveStateProvider == null ? null : liveStateProvider.getIfAvailable());
+    }
+
     public AgentTelemetryHistoryService(ObjectProvider<JdbcTemplate> jdbcProvider) {
-        this(jdbcProvider == null ? null : jdbcProvider.getIfAvailable());
+        this(jdbcProvider == null ? null : jdbcProvider.getIfAvailable(), null);
     }
 
     AgentTelemetryHistoryService(JdbcTemplate jdbc) {
+        this(jdbc, null);
+    }
+
+    AgentTelemetryHistoryService(JdbcTemplate jdbc, ValkeyAgentLiveStateStore liveState) {
         this.jdbc = jdbc;
+        this.liveState = liveState;
     }
 
     public void record(String machineId, AgentTelemetry telemetry) {
@@ -56,6 +68,10 @@ public final class AgentTelemetryHistoryService {
         var bucketEpochSec = Math.floorDiv(sampledAt.getEpochSecond(), BUCKET_SECONDS) * BUCKET_SECONDS;
         var prev = lastBucketByAgent.get(id);
         if (prev != null && prev == bucketEpochSec) {
+            return;
+        }
+        if (jdbc != null && liveState != null && !liveState.claimTelemetryHistoryBucket(id, bucketEpochSec)) {
+            lastBucketByAgent.put(id, bucketEpochSec);
             return;
         }
         var bucketAt = Instant.ofEpochSecond(bucketEpochSec);

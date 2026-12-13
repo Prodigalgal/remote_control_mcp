@@ -61,21 +61,28 @@ final class JdbcTaskStore {
     private final TransactionTemplate transactions;
     private final ArtifactStore artifactStore;
     private final McpQuotaService quota;
+    private final ValkeyTaskOutputBuffer outputBuffer;
 
     JdbcTaskStore(JdbcTemplate jdbc, TransactionTemplate transactions) {
-        this(jdbc, transactions, new InMemoryArtifactStore(), null);
+        this(jdbc, transactions, new InMemoryArtifactStore(), null, null);
     }
 
     JdbcTaskStore(JdbcTemplate jdbc, TransactionTemplate transactions, ArtifactStore artifactStore) {
-        this(jdbc, transactions, artifactStore, null);
+        this(jdbc, transactions, artifactStore, null, null);
     }
 
     JdbcTaskStore(JdbcTemplate jdbc, TransactionTemplate transactions, ArtifactStore artifactStore,
                   McpQuotaService quota) {
+        this(jdbc, transactions, artifactStore, quota, null);
+    }
+
+    JdbcTaskStore(JdbcTemplate jdbc, TransactionTemplate transactions, ArtifactStore artifactStore,
+                  McpQuotaService quota, ValkeyTaskOutputBuffer outputBuffer) {
         this.jdbc = Objects.requireNonNull(jdbc, "jdbc");
         this.transactions = Objects.requireNonNull(transactions, "transactions");
         this.artifactStore = Objects.requireNonNull(artifactStore, "artifactStore");
         this.quota = quota;
+        this.outputBuffer = outputBuffer;
     }
 
     /** Configured-principal entry point for internal Agent/admin callers. */
@@ -209,7 +216,8 @@ final class JdbcTaskStore {
     }
 
     TaskView cancel(String taskId) {
-        return transactions.execute(status -> {
+        var flushed = new boolean[]{false};
+        var result = transactions.execute(status -> {
             var task = findForUpdateMeta(taskId);
             if (task == null) {
                 throw new IllegalArgumentException("task not found");
@@ -217,6 +225,9 @@ final class JdbcTaskStore {
             if (!TaskStatus.terminal(task.status())) {
                 var next = TaskStatus.QUEUED.equals(task.status()) ? TaskStatus.CANCELED : TaskStatus.CANCEL_REQUESTED;
                 var finished = TaskStatus.CANCELED.equals(next) ? Instant.now() : null;
+                if (TaskStatus.CANCELED.equals(next)) {
+                    flushed[0] = flushValkeyOutputInTransaction(task.id(), task.outputBytes());
+                }
                 jdbc.update("""
                         UPDATE rcm_task
                            SET status = ?, finished_at = ?, lease_until = ?, updated_at = CURRENT_TIMESTAMP
@@ -230,6 +241,10 @@ final class JdbcTaskStore {
             }
             return new TaskView(task);
         });
+        if (flushed[0] && outputBuffer != null) {
+            outputBuffer.evict(taskId);
+        }
+        return result;
     }
 
     PollResponse poll(String machineId, PollRequest request) {
@@ -346,7 +361,8 @@ final class JdbcTaskStore {
     }
 
     TaskView updateState(String machineId, String taskId, TaskUpdateRequest update, Integer attempt) {
-        return transactions.execute(status -> {
+        var flushed = new boolean[]{false};
+        var view = transactions.execute(status -> {
             var task = findForUpdateMeta(taskId);
             if (task == null) {
                 throw new IllegalArgumentException("task not found");
@@ -361,6 +377,9 @@ final class JdbcTaskStore {
             }
             if (!allowedTransition(task.status(), next)) {
                 throw new IllegalArgumentException("invalid task transition: " + task.status() + " -> " + next);
+            }
+            if (TaskStatus.terminal(next)) {
+                flushed[0] = flushValkeyOutputInTransaction(taskId, task.outputBytes());
             }
             // Center observations keep task chronology independent of Agent clocks.
             // Terminal updates usually omit started_at; preserve the first observation.
@@ -385,6 +404,10 @@ final class JdbcTaskStore {
             if (TaskStatus.terminal(next)) task.leaseUntil(null);
             return new TaskView(task);
         });
+        if (flushed[0] && outputBuffer != null) {
+            outputBuffer.evict(taskId);
+        }
+        return view;
     }
 
     TaskView updateProgress(String machineId, String taskId,
@@ -485,6 +508,21 @@ final class JdbcTaskStore {
             if (offset > currentBytes) throw new IllegalArgumentException("output offset is ahead of the confirmed cursor");
             if (offset > Integer.MAX_VALUE - 1L) throw new IllegalArgumentException("output offset is outside the supported range");
             var overlap = Math.toIntExact(Math.min((long) data.length, currentBytes - offset));
+            var appendFrom = overlap;
+            var remaining = Math.max(0L, TaskService.outputLimit(task) - currentBytes);
+            var appendLength = Math.toIntExact(Math.min((long) data.length - appendFrom, remaining));
+            var nextOffset = currentBytes + appendLength;
+
+            // Tier 2 Fast Path: append live chunks in Valkey memory (O(1) SDS append, 0 TOAST disk rewrites)
+            // while task is active, flushing once sequentially on terminal state.
+            if (!TaskStatus.terminal(task.status()) && tryAppendValkeyOutput(task, offset, data, overlap, appendFrom, appendLength, currentBytes, nextOffset)) {
+                if (appendFrom + appendLength < data.length) task.outputTruncated(true);
+                task.outputBytes(nextOffset);
+                jdbc.update("UPDATE rcm_task SET output_bytes = ?, output_truncated = ?, updated_at = CURRENT_TIMESTAMP WHERE task_id = ?",
+                        nextOffset, task.outputTruncated(), taskId);
+                return new OutputResponse(nextOffset);
+            }
+
             if (overlap > 0) {
                 var existing = jdbc.query("""
                         SELECT substring(output_data FROM ? FOR ?) AS output_data
@@ -499,9 +537,6 @@ final class JdbcTaskStore {
                     throw new IllegalArgumentException("output replay does not match the confirmed bytes");
                 }
             }
-            var appendFrom = overlap;
-            var remaining = Math.max(0L, TaskService.outputLimit(task) - currentBytes);
-            var appendLength = Math.toIntExact(Math.min((long) data.length - appendFrom, remaining));
             if (appendLength > 0) {
                 var append = Arrays.copyOfRange(data, appendFrom, appendFrom + appendLength);
                 var outputRows = jdbc.update("""
@@ -515,12 +550,82 @@ final class JdbcTaskStore {
                 }
             }
             if (appendFrom + appendLength < data.length) task.outputTruncated(true);
-            var nextOffset = currentBytes + appendLength;
             task.outputBytes(nextOffset);
             jdbc.update("UPDATE rcm_task SET output_bytes = ?, output_truncated = ?, updated_at = CURRENT_TIMESTAMP WHERE task_id = ?",
                     nextOffset, task.outputTruncated(), taskId);
             return new OutputResponse(nextOffset);
         });
+    }
+
+    private boolean tryAppendValkeyOutput(TaskState task, long offset, byte[] data, int overlap,
+                                          int appendFrom, int appendLength, long currentBytes, long nextOffset) {
+        if (outputBuffer == null || !outputBuffer.isAvailable()) return false;
+        var taskId = task.id();
+        if (currentBytes == 0L) {
+            var staleLen = outputBuffer.length(taskId);
+            if (staleLen == null) return false;
+            if (staleLen > 0L) outputBuffer.evict(taskId);
+        } else {
+            var bufferedLen = outputBuffer.length(taskId);
+            if (bufferedLen == null) return false;
+            if (bufferedLen != currentBytes) {
+                // Rehydrate from PostgreSQL checkpoint if Valkey restarted mid-task.
+                var pgBytes = jdbc.query("SELECT output_data FROM rcm_task_output WHERE task_id = ?",
+                        ps -> ps.setString(1, taskId.trim()),
+                        rs -> rs.next() ? rs.getBytes("output_data") : null);
+                if (pgBytes == null || pgBytes.length != currentBytes || !outputBuffer.putFull(taskId, pgBytes)) {
+                    return false;
+                }
+            }
+        }
+        if (overlap > 0) {
+            var range = outputBuffer.readRange(taskId, offset, overlap);
+            if (range == null || !range.exists() || range.slice().length != overlap) {
+                return false;
+            }
+            if (!Arrays.equals(range.slice(), Arrays.copyOf(data, overlap))) {
+                throw new IllegalArgumentException("output replay does not match the confirmed bytes");
+            }
+        }
+        if (appendLength > 0) {
+            var append = Arrays.copyOfRange(data, appendFrom, appendFrom + appendLength);
+            var newLen = outputBuffer.append(taskId, append);
+            if (newLen == null || newLen != nextOffset) {
+                return false;
+            }
+            // No-timeout durable tasks checkpoint periodically (60s or 1 MiB) to bound memory-only window.
+            if (task.command().timeoutSeconds() <= 0 && outputBuffer.shouldCheckpointDurable(taskId, nextOffset)) {
+                flushValkeyOutputInTransaction(taskId, nextOffset);
+            }
+        }
+        return true;
+    }
+
+    private boolean flushValkeyOutputInTransaction(String taskId, long expectedBytes) {
+        if (outputBuffer == null || !outputBuffer.isAvailable() || expectedBytes <= 0L) {
+            if (outputBuffer != null && expectedBytes <= 0L) outputBuffer.evict(taskId);
+            return false;
+        }
+        var full = outputBuffer.readFull(taskId);
+        if (full == null || full.length == 0) return false;
+        var updated = jdbc.update("""
+                UPDATE rcm_task_output
+                   SET output_data = CAST(? AS bytea),
+                       updated_at = CURRENT_TIMESTAMP
+                 WHERE task_id = ?
+                   AND octet_length(COALESCE(output_data, ''::bytea)) <= ?
+                """, full, taskId.trim(), full.length);
+        if (updated == 0) {
+            var exists = jdbc.queryForObject(
+                    "SELECT EXISTS(SELECT 1 FROM rcm_task_output WHERE task_id = ?)",
+                    Boolean.class, taskId.trim());
+            if (!Boolean.TRUE.equals(exists)) {
+                jdbc.update("INSERT INTO rcm_task_output(task_id, output_data, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)",
+                        taskId.trim(), full);
+            }
+        }
+        outputBuffer.recordTerminalFlush(taskId);
+        return true;
     }
 
     OutputResponse appendOutput(String machineId, String taskId, long offset, byte[] data) {
@@ -535,6 +640,32 @@ final class JdbcTaskStore {
         if (limit <= 0 || limit > TaskService.MAX_OUTPUT_PAGE) {
             throw new IllegalArgumentException("limit is outside the supported output range");
         }
+        var normalizedId = taskId.trim();
+        if (outputBuffer != null && outputBuffer.isAvailable()) {
+            var meta = jdbc.query("""
+                    SELECT output_bytes, output_truncated, status
+                      FROM rcm_task
+                     WHERE task_id = ?
+                    """, ps -> ps.setString(1, normalizedId), rs -> {
+                if (!rs.next()) throw new IllegalArgumentException("task not found");
+                return new OutputMeta(rs.getLong("output_bytes"), rs.getBoolean("output_truncated"),
+                        rs.getString("status"));
+            });
+            if (cursor > meta.outputBytes()) throw new IllegalArgumentException("cursor is ahead of output");
+            if (meta.outputBytes() == 0L || cursor == meta.outputBytes()) {
+                return new OutputPage(new byte[0], cursor, cursor,
+                        !TaskStatus.terminal(meta.status()) && meta.truncated());
+            }
+            var range = outputBuffer.readRange(normalizedId, cursor, limit);
+            if (range != null && range.exists() && range.totalBytes() >= meta.outputBytes()) {
+                int maxLen = Math.toIntExact(Math.min((long) range.slice().length, meta.outputBytes() - cursor));
+                byte[] pageBytes = maxLen == range.slice().length
+                        ? range.slice() : Arrays.copyOf(range.slice(), maxLen);
+                long next = cursor + pageBytes.length;
+                return new OutputPage(pageBytes, cursor, next,
+                        next < meta.outputBytes() || (!TaskStatus.terminal(meta.status()) && meta.truncated()));
+            }
+        }
         var start = Math.toIntExact(cursor) + 1;
         var slice = jdbc.query("""
                 SELECT t.output_bytes, t.output_truncated, t.status,
@@ -545,7 +676,7 @@ final class JdbcTaskStore {
                 """, ps -> {
             ps.setInt(1, start);
             ps.setInt(2, limit);
-            ps.setString(3, taskId.trim());
+            ps.setString(3, normalizedId);
         }, rs -> {
             if (!rs.next()) throw new IllegalArgumentException("task not found");
             var data = rs.getBytes("output_data");
@@ -556,6 +687,9 @@ final class JdbcTaskStore {
         var next = cursor + slice.data().length;
         return new OutputPage(slice.data(), cursor, next,
                 next < slice.outputBytes() || (!TaskStatus.terminal(slice.status()) && slice.truncated()));
+    }
+
+    private record OutputMeta(long outputBytes, boolean truncated, String status) {
     }
 
     ArtifactResponse appendArtifact(String machineId, String taskId, String mimeType, String sha256, byte[] data) {
@@ -812,6 +946,18 @@ final class JdbcTaskStore {
             ps.setString(4, TaskStatus.CANCEL_REQUESTED);
         }, (rs, rowNum) -> rs.getString("task_id"));
         if (expired.isEmpty()) return List.of();
+        for (var expiredTaskId : expired) {
+            var bytes = jdbc.query("SELECT output_bytes, status, timeout_seconds FROM rcm_task WHERE task_id = ?",
+                    ps -> ps.setString(1, expiredTaskId),
+                    rs -> rs.next() ? new long[]{
+                            rs.getLong("output_bytes"),
+                            (TaskStatus.CANCEL_REQUESTED.equals(rs.getString("status"))
+                                    || (TaskStatus.RUNNING.equals(rs.getString("status")) && rs.getInt("timeout_seconds") > 0)) ? 1L : 0L
+                    } : null);
+            if (bytes != null && bytes[1] == 1L && bytes[0] > 0L) {
+                flushValkeyOutputInTransaction(expiredTaskId, bytes[0]);
+            }
+        }
         jdbc.update("""
                 UPDATE rcm_task SET status = ?, lease_until = NULL, updated_at = CURRENT_TIMESTAMP
                  WHERE agent_id = ? AND status = ? AND lease_until IS NOT NULL AND lease_until <= CURRENT_TIMESTAMP

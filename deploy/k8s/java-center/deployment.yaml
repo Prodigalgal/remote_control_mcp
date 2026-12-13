@@ -169,6 +169,14 @@ spec:
                   name: remote-control-mcp-secrets
                   key: artifact-signing-kid-previous
                   optional: true
+            # Optional pure-memory Valkey hot-state tier (0 Disk I/O heartbeats,
+            # live telemetry, Pub/Sub wake bus, and streaming task output buffer).
+            - name: RCM_CENTER_VALKEY_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: remote-control-mcp-secrets
+                  key: valkey-password
+                  optional: true
           readinessProbe:
             httpGet:
               path: /api/v1/readyz
