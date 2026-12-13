@@ -991,13 +991,30 @@ class PostgresIntegrationTest {
             telemetryMachineId = reg.machineId();
             var telemetry = new com.prodigalgal.remotecontrolmcp.protocol.AgentTelemetry(
                     24.5, 4L * 1024 * 1024 * 1024, 16L * 1024 * 1024 * 1024,
-                    80L * 1024 * 1024 * 1024, 200L * 1024 * 1024 * 1024, Instant.now());
-            registry.poll(reg.machineId(), reg.token(), new PollRequest(
-                    List.of(), 1, List.of("command"), upgradeRegistration("telemetry-it-host", "v0.1.59").metadata(), 0L, telemetry));
+                    80L * 1024 * 1024 * 1024, 200L * 1024 * 1024 * 1024, Instant.now(),
+                    41_943_040L, 6_291_456L, 67_108_864L, 0.3, 1200L, 8,
+                    0.55, 4, 86400L, 0, 0, "websocket", 95, 10L, 18L);
+            var firstPoll = registry.pollHeartbeat(reg.machineId(), reg.token(), new PollRequest(
+                    List.of(), 1, List.of("command"), upgradeRegistration("telemetry-it-host", "v0.1.59").metadata(), 0L, telemetry), true);
+            assertTrue(firstPoll.telemetryUpdated());
+            // Re-sending the exact same cached telemetry sampledAt skips redundant JSONB rewrites.
+            var duplicatePoll = registry.pollHeartbeat(reg.machineId(), reg.token(), new PollRequest(
+                    List.of(), 1, List.of("command"), upgradeRegistration("telemetry-it-host", "v0.1.59").metadata(), 0L, telemetry), true);
+            assertFalse(duplicatePoll.telemetryUpdated());
             var loaded = registry.findMachine(reg.machineId(), Instant.now()).orElseThrow();
             assertNotNull(loaded.telemetry());
             assertEquals(24.5, loaded.telemetry().cpuPercent());
             assertEquals(16L * 1024 * 1024 * 1024, loaded.telemetry().memoryTotalBytes());
+            assertEquals(41_943_040L, loaded.telemetry().agentRssBytes());
+
+            // Verify Liquibase 045: downsampled 5-minute telemetry history table + ON CONFLICT dedup.
+            var history = new AgentTelemetryHistoryService(jdbc);
+            history.record(telemetryMachineId, telemetry);
+            history.record(telemetryMachineId, telemetry);
+            var historyResp = history.history(telemetryMachineId, 24);
+            assertEquals(1, historyResp.points().size());
+            assertEquals(41_943_040L, historyResp.points().get(0).agentRssBytes());
+            assertEquals(95, historyResp.points().get(0).pollRttMs());
 
             // Verify Liquibase 044: per-machine telemetry toggle + rollback + global rcm_center_setting override.
             var configs = new AgentConfigurationService(jdbc, transactions);

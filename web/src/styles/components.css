@@ -2681,12 +2681,114 @@ table.permission-matrix tbody tr[data-selected='true'] td:first-child {
   gap: 8px;
 }
 
+/* ---- 24h Telemetry Trend Chart ---- */
+.trend-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.trend-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.trend-head-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.trend-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.trend-svg-wrap {
+  position: relative;
+  border-radius: var(--radius-md);
+  background: var(--glass-control-bg);
+  border: 1px solid var(--glass-border-subtle);
+  padding: 6px 8px 2px;
+}
+
+.trend-hover-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 11px;
+  padding: 0 4px 4px;
+  border-bottom: 1px dashed var(--glass-border-subtle);
+  margin-bottom: 4px;
+}
+
+.trend-hover-time {
+  color: var(--text-secondary);
+}
+
+.trend-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 156px;
+  overflow: visible;
+  cursor: crosshair;
+}
+
+.trend-grid-line {
+  stroke: var(--glass-border-subtle);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+}
+
+.trend-crosshair {
+  stroke: var(--text-tertiary);
+  stroke-width: 1;
+  stroke-dasharray: 2 2;
+}
+
+.trend-axis-label {
+  fill: var(--text-tertiary);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.trend-stat-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.trend-stat-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--glass-control-bg);
+  border: 1px solid var(--glass-border-subtle);
+}
+
+.trend-stat-cell strong {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
 /* ---- Mobile Helpers ---- */
 @media (max-width: 640px) {
   .telemetry-grid,
   .telemetry-agent-strip,
   .task-timing-strip,
-  .task-diff-grid {
+  .task-diff-grid,
+  .trend-stat-strip {
     grid-template-columns: 1fr;
   }
   .theme-gallery {

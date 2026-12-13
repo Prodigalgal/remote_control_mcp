@@ -160,15 +160,11 @@ class AgentRegistryTest {
         @SuppressWarnings("unchecked")
         public <T> T query(String sql, PreparedStatementSetter pss, ResultSetExtractor<T> rse) {
             sqls.add(sql);
-            if (sql.contains("SELECT machine_name, host_id")) {
-                try {
-                    var type = Class.forName("com.prodigalgal.remotecontrolmcp.center.AgentRegistry$RegisteredIdentity");
-                    var constructor = type.getDeclaredConstructor(String.class, String.class);
-                    constructor.setAccessible(true);
-                    return (T) constructor.newInstance("command-agent", "host-a");
-                } catch (ReflectiveOperationException exception) {
-                    throw new AssertionError(exception);
-                }
+            if (sql.contains("SELECT token_hash, machine_name, host_id")) {
+                return (T) new AgentRegistry.HeartbeatRow(
+                        storedTokenHash, "command-agent", "host-a",
+                        "host-a", "linux", "amd64", "dev", "/srv",
+                        "[\"command\"]", null, null, 0L, "{}");
             }
             return (T) storedTokenHash;
         }

@@ -23,6 +23,10 @@ import java.util.logging.Logger;
 public final class AgentRuntime {
     private static final Logger LOG = Logger.getLogger(AgentRuntime.class.getName());
     private static final Duration MAX_BACKOFF = Duration.ofMinutes(2);
+    private static final long METADATA_PROBE_CACHE_NANOS = Duration.ofSeconds(15).toNanos();
+    private static final long DEFAULT_WS_HEARTBEAT_MS = 20_000L;
+    private static final long MIN_WS_HEARTBEAT_MS = 15_000L;
+    private static final long MAX_WS_HEARTBEAT_MS = 25_000L;
 
     private final AgentConfig config;
     private final AgentTransport transport;
@@ -78,14 +82,22 @@ public final class AgentRuntime {
         var browserRunning = new AtomicInteger();
         var wakeSignal = new AgentWakeSignal();
         var wakeClient = transport.supportsWebSocketWake()
-                ? AgentWakeClient.startIfEnabled(config, identity, wakeSignal::signal) : null;
+                ? AgentWakeClient.startIfEnabled(config, identity, wakeSignal::signal, transport.sharedHttpClient())
+                : null;
         var executor = Executors.newVirtualThreadPerTaskExecutor();
+        var metadataRefreshNeeded = new AtomicBoolean(true);
+        com.prodigalgal.remotecontrolmcp.protocol.AgentMetadata cachedMetadata = null;
+        long cachedMetadataNanos = 0L;
+        long cachedMetadataGen = -1L;
+        int cachedMetadataConc = -1;
         try {
             reportPendingUpgradeResult(identity);
             recoverDurable(identity, durableStore, executor, settings, resourceBudget, processBudget);
             while (!Thread.currentThread().isInterrupted() && !stopRequested.get()) {
                 // The detached helper may finish companion installs after this Agent has restarted.
-                reportPendingUpgradeResult(identity);
+                if (reportPendingUpgradeResult(identity)) {
+                    metadataRefreshNeeded.set(true);
+                }
                 try {
                     var availableSlots = upgrading.get() ? 0 : Math.max(0, settings.maxConcurrency() - running.size());
                     var runningTaskIds = running.keySet().stream().sorted().toList();
@@ -95,7 +107,20 @@ public final class AgentRuntime {
                     // unbounded number of browser workers in the Agent.
                     var availableCapabilities = availableCapabilities(config.capabilities(),
                             browserRunning.get(), maxBrowserWorkers);
-                    var metadata = config.metadata(settings.generation(), settings.maxConcurrency());
+                    var nowNanos = System.nanoTime();
+                    var currentGen = settings.generation();
+                    var currentConc = settings.maxConcurrency();
+                    if (cachedMetadata == null
+                            || metadataRefreshNeeded.getAndSet(false)
+                            || cachedMetadataGen != currentGen
+                            || cachedMetadataConc != currentConc
+                            || (nowNanos - cachedMetadataNanos) >= METADATA_PROBE_CACHE_NANOS) {
+                        cachedMetadata = config.metadata(currentGen, currentConc);
+                        cachedMetadataNanos = nowNanos;
+                        cachedMetadataGen = currentGen;
+                        cachedMetadataConc = currentConc;
+                    }
+                    var metadata = cachedMetadata;
                     var wsReady = wakeClient != null && wakeClient.isConnected();
                     var telemetryActive = settings.telemetryEnabled() && transport.remoteTelemetryEnabled();
                     var telemetry = telemetryActive
@@ -172,6 +197,10 @@ public final class AgentRuntime {
                             protected void done() {
                                 running.remove(task.id(), this);
                                 if (browserSlotAcquired) browserRunning.decrementAndGet();
+                                if (task.kind() == com.prodigalgal.remotecontrolmcp.protocol.TaskKind.BROWSER
+                                        || task.kind() == com.prodigalgal.remotecontrolmcp.protocol.TaskKind.DESKTOP) {
+                                    metadataRefreshNeeded.set(true);
+                                }
                                 if (runner instanceof DurableCommandRunner durable) {
                                     durableRunning.remove(task.id(), durable);
                                 }
@@ -200,10 +229,12 @@ public final class AgentRuntime {
                         // idle cycle.
                         backoff = settings.pollInterval();
                         if (wsReady) {
-                            // WebSocket wake delivers sub-20ms push notifications.
-                            // Wait boundedly on the wake signal so heartbeats and
-                            // live host telemetry refresh well within the 45s window.
-                            var heartbeatMillis = Math.min(20_000L, Math.max(250L, backoff.toMillis()));
+                            // WebSocket wake delivers sub-20ms push notifications, so idle
+                            // HTTPS heartbeats run at 20s (or 15s when faster telemetry is
+                            // requested) well inside Center's 45s online window, cutting idle
+                            // HTTP/DB/GC load by 4x compared to 5s pollInterval.
+                            var heartbeatMillis = websocketHeartbeatMillis(
+                                    backoff, settings.telemetryIntervalSeconds(), telemetryActive);
                             wakeSignal.await(Duration.ofMillis(heartbeatMillis));
                         }
                         // When WebSocket is not active, Center's long-poll endpoint
@@ -365,10 +396,10 @@ public final class AgentRuntime {
     }
 
     /** Report the helper's terminal result before the first heartbeat. */
-    private void reportPendingUpgradeResult(AgentIdentity identity) {
-        if (upgrading.get()) return;
+    private boolean reportPendingUpgradeResult(AgentIdentity identity) {
+        if (upgrading.get()) return false;
         var resultFile = config.stateDir().toAbsolutePath().normalize().resolve("upgrade-result.json");
-        if (!Files.isRegularFile(resultFile, LinkOption.NOFOLLOW_LINKS)) return;
+        if (!Files.isRegularFile(resultFile, LinkOption.NOFOLLOW_LINKS)) return false;
         try {
             var result = JsonCodec.read(Files.readAllBytes(resultFile), AgentUpgradeHelper.Result.class);
             AgentRetry.call(LOG, "upgrade result " + result.campaignId(), () -> {
@@ -377,6 +408,7 @@ public final class AgentRuntime {
                 return null;
             });
             Files.deleteIfExists(resultFile);
+            return true;
         } catch (CenterTransportException exception) {
             // The campaign may have been removed before the detached helper
             // reported its result. Discard that terminal result rather than
@@ -386,9 +418,21 @@ public final class AgentRuntime {
             } else {
                 LOG.log(Level.WARNING, "could not report pending Agent upgrade result", exception);
             }
+            return false;
         } catch (Exception exception) {
             LOG.log(Level.WARNING, "could not report pending Agent upgrade result", exception);
+            return false;
         }
+    }
+
+    static long websocketHeartbeatMillis(Duration configuredPollInterval, int telemetryIntervalSeconds,
+                                         boolean telemetryActive) {
+        var base = DEFAULT_WS_HEARTBEAT_MS;
+        if (telemetryActive && telemetryIntervalSeconds > 0 && telemetryIntervalSeconds < 20) {
+            base = Math.max(MIN_WS_HEARTBEAT_MS, telemetryIntervalSeconds * 1000L);
+        }
+        var configured = configuredPollInterval == null ? 5_000L : configuredPollInterval.toMillis();
+        return Math.min(MAX_WS_HEARTBEAT_MS, Math.max(base, configured));
     }
 
     private static Duration nextBackoff(Duration current) {

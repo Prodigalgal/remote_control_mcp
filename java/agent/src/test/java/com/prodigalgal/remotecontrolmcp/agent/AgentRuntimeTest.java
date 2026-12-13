@@ -31,6 +31,15 @@ import org.junit.jupiter.api.io.TempDir;
 
 class AgentRuntimeTest {
     @Test
+    void websocketHeartbeatUsesTwentySecondIdleFloorAndRespectsFastTelemetry() {
+        assertEquals(20_000L, AgentRuntime.websocketHeartbeatMillis(Duration.ofSeconds(5), 30, true));
+        assertEquals(20_000L, AgentRuntime.websocketHeartbeatMillis(Duration.ofMillis(250), 30, true));
+        assertEquals(15_000L, AgentRuntime.websocketHeartbeatMillis(Duration.ofSeconds(5), 15, true));
+        assertEquals(20_000L, AgentRuntime.websocketHeartbeatMillis(Duration.ofSeconds(5), 15, false));
+        assertEquals(25_000L, AgentRuntime.websocketHeartbeatMillis(Duration.ofSeconds(60), 30, true));
+    }
+
+    @Test
     void duplicateTaskRegistrationKeepsTheFirstRunner() {
         var running = new ConcurrentHashMap<String, java.util.concurrent.Future<?>>();
         var first = new FutureTask<Void>(() -> null);

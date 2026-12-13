@@ -32,6 +32,15 @@ public interface AgentTransport {
         return false;
     }
 
+    /**
+     * Optional shared {@link java.net.http.HttpClient} owned by this transport.
+     * Reusing it for the WebSocket wake channel avoids spinning up a second
+     * SelectorManager thread, SSLContext, and direct buffer pool inside the Agent.
+     */
+    default java.net.http.HttpClient sharedHttpClient() {
+        return null;
+    }
+
     /** True after the Center confirms that the latest poll used long-polling. */
     default boolean longPollHonored() {
         return false;

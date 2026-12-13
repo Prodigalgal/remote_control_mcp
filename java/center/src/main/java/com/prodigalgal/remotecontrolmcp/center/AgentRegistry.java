@@ -1,5 +1,6 @@
 package com.prodigalgal.remotecontrolmcp.center;
 
+import com.prodigalgal.remotecontrolmcp.protocol.AgentConfigUpdate;
 import com.prodigalgal.remotecontrolmcp.protocol.AgentMetadata;
 import com.prodigalgal.remotecontrolmcp.protocol.AgentRuntimeDescriptor;
 import com.prodigalgal.remotecontrolmcp.protocol.AgentTelemetry;
@@ -174,83 +175,205 @@ public final class AgentRegistry {
         if (changes != null) changes.signalGlobal();
     }
 
+    boolean isPersistent() {
+        return jdbc != null;
+    }
+
     public PollResponse poll(String machineId, String agentToken, PollRequest request) {
+        pollHeartbeat(machineId, agentToken, request, true);
+        return PollResponse.empty();
+    }
+
+    /**
+     * Authenticate and record one Agent heartbeat in a single database read and
+     * a single minimal write. Returns the current persisted runtime config so
+     * callers avoid redundant {@code rcm_agent} queries during idle polls.
+     */
+    PollHeartbeatOutcome pollHeartbeat(String machineId, String agentToken, PollRequest request,
+                                       boolean telemetryAllowed) {
         if (machineId == null || machineId.isBlank()) {
             throw new SecurityException("invalid agent credentials");
         }
         if (request != null && request.metadata() != null) {
             ProtocolValidation.validateMetadata(request.metadata());
         }
+        var incomingMetadata = request == null ? null : request.metadata();
+        var incomingTelemetry = request == null ? null : request.telemetry();
         if (jdbc == null) {
             var agent = agents.get(machineId);
             if (agent == null || !MessageDigest.isEqual(agent.tokenHash(), hash(agentToken))) {
                 throw new SecurityException("invalid agent credentials");
             }
-            if (request != null && request.metadata() != null) {
-                agent.validateIdentity(request.metadata());
-                agent.updateMetadata(request.metadata());
+            if (incomingMetadata != null) {
+                agent.validateIdentity(incomingMetadata);
+                agent.updateMetadata(incomingMetadata);
             }
-            if (request != null && request.telemetry() != null) {
-                agent.updateTelemetry(request.telemetry());
+            var telemetryUpdated = false;
+            if (telemetryAllowed && incomingTelemetry != null) {
+                var existing = agent.telemetry();
+                if (existing == null || !sameInstant(existing.sampledAt(), incomingTelemetry.sampledAt())) {
+                    agent.updateTelemetry(incomingTelemetry);
+                    telemetryUpdated = true;
+                }
             }
             agent.touch();
-        } else {
-            var storedHash = storedTokenHash(machineId);
-            if (storedHash == null || !MessageDigest.isEqual(storedHash.trim().getBytes(StandardCharsets.US_ASCII), hexHash(agentToken).getBytes(StandardCharsets.US_ASCII))) {
-                throw new SecurityException("invalid agent credentials");
-            }
-            if (request != null && request.metadata() != null) {
-                validateHeartbeatIdentity(machineId, request.metadata());
-            }
-            jdbc.update("UPDATE rcm_agent SET last_seen_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE agent_id = ?", machineId);
-            if (request != null && request.metadata() != null) {
-                updateHeartbeatMetadata(machineId, request.metadata(), request.telemetry());
-            } else if (request != null && request.telemetry() != null) {
-                var telemetryJson = new String(JsonCodec.write(request.telemetry()), StandardCharsets.UTF_8);
-                jdbc.update("UPDATE rcm_agent SET telemetry_json = CAST(? AS jsonb), updated_at = CURRENT_TIMESTAMP WHERE agent_id = ?",
-                        telemetryJson, machineId);
-            }
+            return new PollHeartbeatOutcome(false, null, telemetryAllowed, telemetryUpdated);
         }
-        return PollResponse.empty();
-    }
 
-    private void validateHeartbeatIdentity(String machineId, AgentMetadata metadata) {
-        var identity = jdbc.query("SELECT machine_name, host_id FROM rcm_agent WHERE agent_id = ?",
-                ps -> ps.setString(1, machineId), rs -> {
-                    if (!rs.next()) return null;
-                    return new RegisteredIdentity(rs.getString("machine_name"), rs.getString("host_id"));
-                });
-        if (identity == null || !identity.name().equals(metadata.name()) || !identity.hostId().equals(metadata.hostId())) {
+        var row = jdbc.query("""
+                SELECT token_hash, machine_name, host_id, hostname, os, arch, version,
+                       default_cwd, capabilities::text AS capabilities_text,
+                       runtime_descriptor::text AS runtime_text,
+                       telemetry_json ->> 'sampled_at' AS last_telemetry_sampled_at,
+                       config_generation, runtime_config::text AS runtime_config_text
+                  FROM rcm_agent
+                 WHERE agent_id = ?
+                """, ps -> ps.setString(1, machineId), rs -> {
+            if (!rs.next()) return null;
+            return new HeartbeatRow(
+                    rs.getString("token_hash"),
+                    rs.getString("machine_name"),
+                    rs.getString("host_id"),
+                    rs.getString("hostname"),
+                    rs.getString("os"),
+                    rs.getString("arch"),
+                    rs.getString("version"),
+                    rs.getString("default_cwd"),
+                    rs.getString("capabilities_text"),
+                    rs.getString("runtime_text"),
+                    rs.getString("last_telemetry_sampled_at"),
+                    rs.getLong("config_generation"),
+                    rs.getString("runtime_config_text"));
+        });
+        if (row == null || row.tokenHash() == null
+                || !MessageDigest.isEqual(row.tokenHash().trim().getBytes(StandardCharsets.US_ASCII),
+                        hexHash(agentToken).getBytes(StandardCharsets.US_ASCII))) {
+            throw new SecurityException("invalid agent credentials");
+        }
+        if (incomingMetadata != null
+                && (!row.name().equals(incomingMetadata.name()) || !row.hostId().equals(incomingMetadata.hostId()))) {
             // machine_name and host_id are registration identity fields, not
-            // heartbeat labels.  Requiring re-enrollment for a change keeps a
+            // heartbeat labels. Requiring re-enrollment for a change keeps a
             // stale or misconfigured Agent from renaming itself into another
             // machine row (and from bypassing the same-name guard).
             throw new SecurityException("Agent identity metadata does not match registration");
         }
+        var currentConfig = decodeRuntimeConfig(row.configGeneration(), row.runtimeConfigText());
+        var effectiveTelemetryEnabled = telemetryAllowed
+                && (currentConfig == null || currentConfig.effectiveTelemetryEnabled());
+        var telemetryChanged = effectiveTelemetryEnabled
+                && incomingTelemetry != null
+                && !sameTelemetrySampledAt(row.lastTelemetrySampledAt(), incomingTelemetry.sampledAt());
+        var metadataChanged = incomingMetadata != null && !metadataMatchesRow(row, incomingMetadata);
+
+        if (!metadataChanged && !telemetryChanged) {
+            jdbc.update("UPDATE rcm_agent SET last_seen_at = CURRENT_TIMESTAMP WHERE agent_id = ?", machineId);
+        } else if (!metadataChanged) {
+            var telemetryJson = new String(JsonCodec.write(incomingTelemetry), StandardCharsets.UTF_8);
+            jdbc.update("""
+                    UPDATE rcm_agent SET last_seen_at = CURRENT_TIMESTAMP,
+                           telemetry_json = CAST(? AS jsonb),
+                           updated_at = CURRENT_TIMESTAMP
+                     WHERE agent_id = ?
+                    """, telemetryJson, machineId);
+        } else if (!telemetryChanged) {
+            var capabilities = new String(JsonCodec.write(incomingMetadata.capabilities()), StandardCharsets.UTF_8);
+            var runtime = new String(JsonCodec.write(incomingMetadata.runtime()), StandardCharsets.UTF_8);
+            jdbc.update("""
+                    UPDATE rcm_agent SET last_seen_at = CURRENT_TIMESTAMP,
+                           hostname = ?, os = ?, arch = ?, version = ?,
+                           default_cwd = ?, capabilities = CAST(? AS jsonb),
+                           runtime_descriptor = CAST(? AS jsonb),
+                           updated_at = CURRENT_TIMESTAMP
+                     WHERE agent_id = ?
+                    """, incomingMetadata.hostname(), incomingMetadata.os(), incomingMetadata.arch(),
+                    incomingMetadata.version(), incomingMetadata.defaultCwd(), capabilities, runtime, machineId);
+        } else {
+            var capabilities = new String(JsonCodec.write(incomingMetadata.capabilities()), StandardCharsets.UTF_8);
+            var runtime = new String(JsonCodec.write(incomingMetadata.runtime()), StandardCharsets.UTF_8);
+            var telemetryJson = new String(JsonCodec.write(incomingTelemetry), StandardCharsets.UTF_8);
+            jdbc.update("""
+                    UPDATE rcm_agent SET last_seen_at = CURRENT_TIMESTAMP,
+                           hostname = ?, os = ?, arch = ?, version = ?,
+                           default_cwd = ?, capabilities = CAST(? AS jsonb),
+                           runtime_descriptor = CAST(? AS jsonb),
+                           telemetry_json = CAST(? AS jsonb),
+                           updated_at = CURRENT_TIMESTAMP
+                     WHERE agent_id = ?
+                    """, incomingMetadata.hostname(), incomingMetadata.os(), incomingMetadata.arch(),
+                    incomingMetadata.version(), incomingMetadata.defaultCwd(), capabilities, runtime,
+                    telemetryJson, machineId);
+        }
+        return new PollHeartbeatOutcome(true, currentConfig, effectiveTelemetryEnabled, telemetryChanged);
     }
 
-    private void updateHeartbeatMetadata(String machineId, AgentMetadata metadata, AgentTelemetry telemetry) {
-        var capabilities = new String(JsonCodec.write(metadata.capabilities()), StandardCharsets.UTF_8);
-        var runtime = new String(JsonCodec.write(metadata.runtime()), StandardCharsets.UTF_8);
-        if (telemetry == null) {
-            jdbc.update("""
-                    UPDATE rcm_agent SET hostname = ?, os = ?, arch = ?, version = ?,
-                        default_cwd = ?, capabilities = CAST(? AS jsonb),
-                        runtime_descriptor = CAST(? AS jsonb),
-                        updated_at = CURRENT_TIMESTAMP WHERE agent_id = ?
-                    """, metadata.hostname(), metadata.os(), metadata.arch(), metadata.version(),
-                    metadata.defaultCwd(), capabilities, runtime, machineId);
-            return;
+    private static AgentConfigUpdate decodeRuntimeConfig(long generation, String json) {
+        if (json == null || json.isBlank() || "{}".equals(json.trim())) return null;
+        try {
+            var decoded = JsonCodec.read(json.getBytes(StandardCharsets.UTF_8), AgentConfigUpdate.class);
+            return decoded.generation() == generation ? decoded : null;
+        } catch (RuntimeException invalid) {
+            throw new IllegalStateException("stored Agent runtime configuration is invalid", invalid);
         }
-        var telemetryJson = new String(JsonCodec.write(telemetry), StandardCharsets.UTF_8);
-        jdbc.update("""
-                UPDATE rcm_agent SET hostname = ?, os = ?, arch = ?, version = ?,
-                    default_cwd = ?, capabilities = CAST(? AS jsonb),
-                    runtime_descriptor = CAST(? AS jsonb),
-                    telemetry_json = CAST(? AS jsonb),
-                    updated_at = CURRENT_TIMESTAMP WHERE agent_id = ?
-                """, metadata.hostname(), metadata.os(), metadata.arch(), metadata.version(),
-                metadata.defaultCwd(), capabilities, runtime, telemetryJson, machineId);
+    }
+
+    private static boolean metadataMatchesRow(HeartbeatRow row, AgentMetadata metadata) {
+        if (!java.util.Objects.equals(row.hostname(), metadata.hostname())
+                || !java.util.Objects.equals(row.os(), metadata.os())
+                || !java.util.Objects.equals(row.arch(), metadata.arch())
+                || !java.util.Objects.equals(row.version(), metadata.version())
+                || !java.util.Objects.equals(row.defaultCwd(), metadata.defaultCwd())) {
+            return false;
+        }
+        try {
+            var storedCaps = row.capabilitiesText() == null || row.capabilitiesText().isBlank()
+                    ? List.<String>of()
+                    : Arrays.asList(JsonCodec.read(row.capabilitiesText().getBytes(StandardCharsets.UTF_8), String[].class));
+            if (!storedCaps.equals(metadata.capabilities())) return false;
+            if (row.runtimeText() == null || row.runtimeText().isBlank()) return false;
+            var storedRuntime = JsonCodec.read(row.runtimeText().getBytes(StandardCharsets.UTF_8), AgentRuntimeDescriptor.class);
+            return storedRuntime.equals(metadata.runtime());
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+    }
+
+    private static boolean sameTelemetrySampledAt(String storedSampledAt, Instant incomingSampledAt) {
+        if (storedSampledAt == null || storedSampledAt.isBlank() || incomingSampledAt == null) {
+            return false;
+        }
+        try {
+            return Instant.parse(storedSampledAt.trim()).equals(incomingSampledAt);
+        } catch (RuntimeException ignored) {
+            return storedSampledAt.trim().equals(incomingSampledAt.toString());
+        }
+    }
+
+    private static boolean sameInstant(Instant left, Instant right) {
+        return left != null && right != null && left.equals(right);
+    }
+
+    record PollHeartbeatOutcome(
+            boolean configLoaded,
+            AgentConfigUpdate currentConfig,
+            boolean effectiveTelemetryEnabled,
+            boolean telemetryUpdated) {
+    }
+
+    record HeartbeatRow(
+            String tokenHash,
+            String name,
+            String hostId,
+            String hostname,
+            String os,
+            String arch,
+            String version,
+            String defaultCwd,
+            String capabilitiesText,
+            String runtimeText,
+            String lastTelemetrySampledAt,
+            long configGeneration,
+            String runtimeConfigText) {
     }
 
     public boolean acceptsAgent(String machineId, String agentToken) {
@@ -616,8 +739,4 @@ public final class AgentRegistry {
                     tags, description, telemetry);
         }
     }
-
-    private record RegisteredIdentity(String name, String hostId) {
-    }
-
 }

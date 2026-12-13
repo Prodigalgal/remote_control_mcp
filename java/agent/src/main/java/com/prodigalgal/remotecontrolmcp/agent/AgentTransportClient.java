@@ -134,6 +134,11 @@ public final class AgentTransportClient implements AgentTransport {
     }
 
     @Override
+    public HttpClient sharedHttpClient() {
+        return http;
+    }
+
+    @Override
     public PollResponse poll(String machineId, String token, PollRequest poll) throws IOException, InterruptedException {
         return poll(machineId, token, poll, true);
     }

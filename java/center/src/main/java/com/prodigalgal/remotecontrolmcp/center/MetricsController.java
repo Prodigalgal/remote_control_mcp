@@ -1,8 +1,11 @@
 package com.prodigalgal.remotecontrolmcp.center;
 
+import com.prodigalgal.remotecontrolmcp.protocol.AgentTelemetry;
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Function;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -59,14 +62,16 @@ public final class MetricsController {
 
     private String snapshot() {
         var now = Instant.now();
-        var builder = new StringBuilder(2048);
-        var machinesTotal = agents.size();
-        var machinesOnline = agents.onlineCount(now);
+        var builder = new StringBuilder(4096);
+        var machines = agents.listAllMachines(now);
+        var machinesTotal = machines.size();
+        var machinesOnline = machines.stream().filter(MachineView::online).count();
         line(builder, "remote_control_mcp_machines_total", "Registered machines.", "gauge", machinesTotal);
         line(builder, "remote_control_mcp_machines_online", "Online machines according to the heartbeat window.", "gauge", machinesOnline);
         lineDouble(builder, "remote_control_mcp_machines_online_ratio",
                 "Ratio of registered machines with a fresh heartbeat.",
                 machinesTotal <= 0 ? 0.0 : (double) machinesOnline / machinesTotal);
+        appendAgentTelemetryMetrics(builder, machines);
         builder.append("# HELP remote_control_mcp_tasks_total Persisted tasks by status.\n");
         builder.append("# TYPE remote_control_mcp_tasks_total gauge\n");
         tasks.statusCounts().entrySet().stream().sorted(Map.Entry.comparingByKey())
@@ -117,6 +122,107 @@ public final class MetricsController {
             line(builder, "remote_control_mcp_audit_persist_failures_total", "Audit event persistence failures.", "counter", audit.persistFailures());
         }
         return builder.toString();
+    }
+
+    private static void appendAgentTelemetryMetrics(StringBuilder builder, List<MachineView> machines) {
+        var telemetried = machines.stream()
+                .filter(machine -> machine.online() && machine.telemetry() != null)
+                .toList();
+        if (telemetried.isEmpty()) return;
+
+        appendMachineLongMetric(builder, telemetried,
+                "remote_control_mcp_agent_rss_bytes",
+                "Resident set size (physical memory) of the Agent process in bytes.",
+                "gauge", AgentTelemetry::agentRssBytes);
+        appendMachineLongMetric(builder, telemetried,
+                "remote_control_mcp_agent_heap_used_bytes",
+                "Live heap bytes currently in use inside the Agent process.",
+                "gauge", AgentTelemetry::agentHeapUsedBytes);
+        appendMachineLongMetric(builder, telemetried,
+                "remote_control_mcp_agent_heap_committed_bytes",
+                "Committed/reserved heap bytes reported by the Agent runtime.",
+                "gauge", AgentTelemetry::agentHeapCommittedBytes);
+        appendMachineDoubleMetric(builder, telemetried,
+                "remote_control_mcp_agent_cpu_percent",
+                "Recent CPU utilization percentage of the Agent process.",
+                AgentTelemetry::agentCpuPercent);
+        appendMachineLongMetric(builder, telemetried,
+                "remote_control_mcp_agent_threads",
+                "Live OS thread count of the Agent process.",
+                "gauge", t -> t.agentThreads() == null ? null : t.agentThreads().longValue());
+        appendMachineLongMetric(builder, telemetried,
+                "remote_control_mcp_agent_poll_rtt_ms",
+                "Latest non-blocking HTTPS heartbeat poll round-trip time in milliseconds.",
+                "gauge", t -> t.pollRttMs() == null ? null : t.pollRttMs().longValue());
+        appendMachineLongMetric(builder, telemetried,
+                "remote_control_mcp_agent_gc_count",
+                "Cumulative garbage collection count inside the Agent process.",
+                "counter", AgentTelemetry::gcCount);
+        appendMachineLongMetric(builder, telemetried,
+                "remote_control_mcp_agent_gc_time_ms",
+                "Cumulative garbage collection pause time in milliseconds inside the Agent process.",
+                "counter", AgentTelemetry::gcTimeMs);
+        appendMachineLongMetric(builder, telemetried,
+                "remote_control_mcp_agent_wake_websocket",
+                "1 when the Agent is actively connected over WebSocket wake, 0 when falling back to long-poll.",
+                "gauge", t -> t.wakeTransport() == null ? null
+                        : ("websocket".equalsIgnoreCase(t.wakeTransport()) ? 1L : 0L));
+        appendMachineDoubleMetric(builder, telemetried,
+                "remote_control_mcp_host_cpu_percent",
+                "Recent host-wide CPU utilization percentage.",
+                AgentTelemetry::cpuPercent);
+        appendMachineDoubleMetric(builder, telemetried,
+                "remote_control_mcp_host_load_1m",
+                "Host 1-minute system load average.",
+                AgentTelemetry::hostLoad1m);
+        appendMachineLongMetric(builder, telemetried,
+                "remote_control_mcp_host_memory_used_bytes",
+                "Host memory currently used in bytes.",
+                "gauge", AgentTelemetry::memoryUsedBytes);
+        appendMachineLongMetric(builder, telemetried,
+                "remote_control_mcp_host_memory_total_bytes",
+                "Total physical host memory in bytes.",
+                "gauge", AgentTelemetry::memoryTotalBytes);
+    }
+
+    private static void appendMachineLongMetric(StringBuilder builder, List<MachineView> machines,
+                                                String name, String help, String type,
+                                                Function<AgentTelemetry, Long> extractor) {
+        var emittedHeader = false;
+        for (var machine : machines) {
+            var value = extractor.apply(machine.telemetry());
+            if (value == null) continue;
+            if (!emittedHeader) {
+                builder.append("# HELP ").append(name).append(' ').append(help).append('\n');
+                builder.append("# TYPE ").append(name).append(' ').append(type).append('\n');
+                emittedHeader = true;
+            }
+            appendMachineLabels(builder, name, machine).append(' ').append(value).append('\n');
+        }
+    }
+
+    private static void appendMachineDoubleMetric(StringBuilder builder, List<MachineView> machines,
+                                                  String name, String help,
+                                                  Function<AgentTelemetry, Double> extractor) {
+        var emittedHeader = false;
+        for (var machine : machines) {
+            var value = extractor.apply(machine.telemetry());
+            if (value == null || !Double.isFinite(value)) continue;
+            if (!emittedHeader) {
+                builder.append("# HELP ").append(name).append(' ').append(help).append('\n');
+                builder.append("# TYPE ").append(name).append(" gauge\n");
+                emittedHeader = true;
+            }
+            appendMachineLabels(builder, name, machine).append(' ').append(value).append('\n');
+        }
+    }
+
+    private static StringBuilder appendMachineLabels(StringBuilder builder, String name, MachineView machine) {
+        return builder.append(name)
+                .append("{machine=\"").append(escapeLabel(machine.name()))
+                .append("\",os=\"").append(escapeLabel(machine.os()))
+                .append("\",arch=\"").append(escapeLabel(machine.arch()))
+                .append("\"}");
     }
 
     private static void line(StringBuilder builder, String name, String help, String type, long value) {
