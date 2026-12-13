@@ -1143,8 +1143,7 @@ class PostgresIntegrationTest {
                         new String(tasks.readOutput(valkeyTaskId, 0, 1024).data(), StandardCharsets.UTF_8));
 
                 // 3. Epoch-fenced MCP token cache + instant O(1) revocation
-                var access = new McpAccessService(beans.getBeanProvider(JdbcTemplate.class),
-                        beans.getBeanProvider(TransactionTemplate.class));
+                var access = new McpAccessService(beans.getBeanProvider(JdbcTemplate.class));
                 beans.addBean("access", access);
                 var principals = new McpPrincipalService(
                         beans.getBeanProvider(JdbcTemplate.class),
