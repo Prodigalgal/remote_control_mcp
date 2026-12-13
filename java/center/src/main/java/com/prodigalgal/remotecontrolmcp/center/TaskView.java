@@ -1,6 +1,7 @@
 package com.prodigalgal.remotecontrolmcp.center;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.prodigalgal.remotecontrolmcp.protocol.FileTransferAction;
 import com.prodigalgal.remotecontrolmcp.protocol.LaneMode;
 import com.prodigalgal.remotecontrolmcp.protocol.SensitiveValueRedactor;
 import com.prodigalgal.remotecontrolmcp.protocol.TaskCommand;
@@ -53,7 +54,7 @@ public record TaskView(
         Instant archivedAt,
         Map<String, String> env,
         TaskCommand.DesktopAction desktop,
-        TaskCommand.FileTransferAction fileTransfer) {
+        FileTransferAction fileTransfer) {
 
     private static final Pattern SENSITIVE_ENV_KEY = Pattern.compile(
             "(?i)(token|secret|password|passwd|api[_-]?key|private[_-]?key|authorization|cookie|credential)");
