@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
 
@@ -47,6 +48,8 @@ final class ShellSessionManager {
 
     private static final Map<String, ReentrantLock> LOCKS = new ConcurrentHashMap<>();
     private static final Map<String, Capsule> MEMORY = new ConcurrentHashMap<>();
+    private static final Set<String> VOLATILE_SHELL_KEYS = Set.of(
+            "PWD", "OLDPWD", "SHLVL", "_", "PROMPT", "ERRORLEVEL", "__RCM_EC");
 
     private ShellSessionManager() {
     }
@@ -295,8 +298,7 @@ final class ShellSessionManager {
     }
 
     private static boolean isVolatileShellKey(String key) {
-        var upper = key.toUpperCase(Locale.ROOT);
-        return Set.of("PWD", "OLDPWD", "SHLVL", "_", "PROMPT", "ERRORLEVEL", "__RCM_EC").contains(upper);
+        return VOLATILE_SHELL_KEYS.contains(key.toUpperCase(Locale.ROOT));
     }
 
     private static Capsule loadCapsule(Path dir, String sessionKey, Instant now) {

@@ -101,7 +101,7 @@ class ShellSessionManagerTest {
         @Override
         public synchronized OutputResponse appendOutput(String machineId, String token, String taskId, int attempt, long offset, byte[] data) {
             out.write(data, 0, data.length);
-            return new OutputResponse(out.size(), false);
+            return new OutputResponse(out.size());
         }
 
         @Override

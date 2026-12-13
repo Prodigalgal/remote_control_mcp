@@ -545,56 +545,56 @@ public class McpConfiguration {
         artifactMeta.put("openai/fileParams", List.of("file"));
         return List.of(
                 tool("machines",
-                        "List authorized remote machines (query matches name/tags/description/hostname/OS/ID) or inspect one machine's full runtime detail.",
+                        "List authorized machines (query matches name/tags/desc/host/OS/ID) or inspect one machine.",
                         machinesModelSchema(),
                         (exchange, request) -> {
                             requireScope(exchange, "mcp:read");
                             return machinesModel(agents, access, origin(exchange, conversations, request), principalScopes(exchange), request);
                         }, scheduler, oauth),
                 tool("files_read",
-                        "Read-only filesystem: roots, list, search (glob), grep (content search), stat, or text read (byte cursor or start_line/end_line slice). Prefer over command for reading/searching.",
+                        "Read-only files: roots, list, search (glob), grep, stat, or text read (cursor or start_line..end_line).",
                         filesReadModelSchema(),
                         (exchange, request) -> {
                             requireScope(exchange, "mcp:read");
                             return filesReadModel(agents, tasks, access, origin(exchange, conversations, request), principalScopes(exchange), request);
                         }, scheduler, oauth),
                 tool("files_write",
-                        "Mutating filesystem: edit (exact old_text->new_text patch), write, mkdir, copy, move, delete, archive/extract ZIP. Prefer edit over full-file write for targeted changes.",
+                        "Mutate files: edit (old_text->new_text), write, mkdir, copy, move, delete, archive/extract ZIP.",
                         filesWriteModelSchema(),
                         (exchange, request) -> {
                             requireScope(exchange, "mcp:execute");
                             return filesWriteModel(agents, tasks, access, origin(exchange, conversations, request), principalScopes(exchange), request);
                         }, scheduler, oauth),
                 tool("command",
-                        "Run a shell command (check machines env_hint). Supports shell_session (persists cwd/env with zero idle processes) and background=true (managed daemon returning pid + task_id).",
+                        "Run shell command (see env_hint). Supports shell_session (persists cwd/env) and background=true (returns pid/task_id).",
                         commandModelSchema(),
                         (exchange, request) -> {
                             requireScope(exchange, "mcp:execute");
                             return commandModel(agents, tasks, access, origin(exchange, conversations, request), principalScopes(exchange), request);
                         }, scheduler, oauth),
                 tool("desktop_observe",
-                        "Read-only desktop inspection: ui_tree (UIA/AT-SPI element refs + bounds), screenshot (auto-scaled 1280px + viewport scale_x/y), screenshot_region, screens, windows, clipboard_read.",
+                        "Inspect desktop: ui_tree (element refs+bounds), screenshot (1280px+viewport), screenshot_region, screens, windows, clipboard_read.",
                         desktopObserveModelSchema(),
                         (exchange, request) -> {
                             requireScope(exchange, "mcp:read");
                             return desktopObserveModel(agents, tasks, access, origin(exchange, conversations, request), principalScopes(exchange), request);
                         }, scheduler, oauth),
                 tool("desktop_act",
-                        "Mutating desktop GUI actions: click/double_click/right_click/move (by ref from ui_tree or x/y with coord_space), drag, shortcut, type (supports ref/clear/Unicode), launch, clipboard_write, focus.",
+                        "Desktop GUI actions: click/double_click/right_click/move (ref or x/y+coord_space), drag, shortcut, type (ref/clear), launch, clipboard_write, focus.",
                         desktopActModelSchema(),
                         (exchange, request) -> {
                             requireScope(exchange, "mcp:execute");
                             return desktopActModel(agents, tasks, access, origin(exchange, conversations, request), principalScopes(exchange), request);
                         }, scheduler, oauth),
                 tool("browser",
-                        "Structured web automation: navigate, observe DOM, click/fill/select/press (by ref or selector), wait, extract, download, screenshot. Prefer over desktop_* for web pages.",
+                        "Web automation: navigate, observe DOM, click/fill/select/press (ref or selector), wait, extract, download, screenshot.",
                         browserModelSchema(),
                         (exchange, request) -> {
                             requireScope(exchange, "mcp:execute");
                             return browserModel(agents, tasks, access, origin(exchange, conversations, request), principalScopes(exchange), request);
                         }, scheduler, oauth),
                 tool("artifact",
-                        "Transfer binary/large files (get from machine, put host file to machine) or inspect an existing artifact_id/transfer_id (read). Poll pending transfers with task_read.",
+                        "Transfer binary/large files (get/put) or inspect artifact_id/transfer_id (read).",
                         artifactModelSchema(), artifactMeta,
                         (exchange, request) -> {
                             requireScope(exchange,
@@ -602,22 +602,22 @@ public class McpConfiguration {
                             return artifactModel(agents, tasks, access, transfers, origin(exchange, conversations, request), principalScopes(exchange), request);
                         }, scheduler, oauth),
                 tool("file_card",
-                        "Render an already-ready artifact_id as an interactive MCP Apps file card (never starts a new transfer).",
-                        modelSchema(Map.of("artifact_id", modelString("ready artifact_id", 1, 180)), List.of("artifact_id")),
+                        "Render ready artifact_id as an interactive MCP Apps file card.",
+                        modelSchema(Map.of("artifact_id", modelString("artifact_id", 1, 180)), List.of("artifact_id")),
                         Map.of("ui", Map.of("resourceUri", ARTIFACT_VIEWER_URI, "visibility", List.of("model", "app"))),
                         (exchange, request) -> {
                             requireScope(exchange, "mcp:read");
                             return fileCardModel(agents, tasks, access, transfers, origin(exchange, conversations, request), principalScopes(exchange), request);
                         }, scheduler, oauth),
                 tool("task_read",
-                        "Poll status/progress or read paged logs/image artifacts of an existing task_id.",
+                        "Poll status/progress or read paged logs/artifacts of task_id.",
                         taskReadModelSchema(),
                         (exchange, request) -> {
                             requireScope(exchange, "mcp:read");
                             return taskReadModel(tasks, access, transfers, origin(exchange, conversations, request), request);
                         }, scheduler, oauth),
                 tool("task_cancel",
-                        "Cancel one queued or running task_id owned by the current credential.",
+                        "Cancel queued or running task_id.",
                         taskCancelModelSchema(),
                         (exchange, request) -> {
                             requireScope(exchange, "mcp:execute");
@@ -722,187 +722,187 @@ public class McpConfiguration {
 
     private static Map<String, Object> modelFileObjectSchema() {
         return modelSchema(Map.ofEntries(
-                Map.entry("download_url", modelString("host download HTTPS URL", 8, 8192)),
+                Map.entry("download_url", modelString("HTTPS URL", 8, 8192)),
                 Map.entry("file_id", modelString("host file_id", 1, 512)),
-                Map.entry("file_name", modelString("file name", 1, 512)),
-                Map.entry("mime_type", modelString("MIME type", 1, 256)),
-                Map.entry("bytes", modelInteger("byte size", 0L, 4L * 1024 * 1024 * 1024)),
+                Map.entry("file_name", modelString("name", 1, 512)),
+                Map.entry("mime_type", modelString("MIME", 1, 256)),
+                Map.entry("bytes", modelInteger("bytes", 0L, 4L * 1024 * 1024 * 1024)),
                 Map.entry("sha256", Map.of("type", "string", "description", "SHA-256", "pattern", "^[A-Fa-f0-9]{64}$"))),
                 List.of("download_url", "file_id"));
     }
 
     static Map<String, Object> machinesModelSchema() {
         var properties = Map.<String, Object>ofEntries(
-                Map.entry("operation", modelEnum("list or detail", List.of("list", "detail"))),
-                Map.entry("machine_id", modelString("for detail: machine_id", 1, 180)),
-                Map.entry("query", modelString("for list: filter substring", 1, 256)),
-                Map.entry("offset", modelInteger("for list: page offset", 0, 1000000)),
-                Map.entry("limit", modelInteger("for list: page size (default 15, max 25)", 1, MAX_MACHINE_PAGE)));
+                Map.entry("operation", modelEnum("op", List.of("list", "detail"))),
+                Map.entry("machine_id", modelString("machine_id (detail)", 1, 180)),
+                Map.entry("query", modelString("filter query (list)", 1, 256)),
+                Map.entry("offset", modelInteger("offset", 0, 1000000)),
+                Map.entry("limit", modelInteger("page size", 1, MAX_MACHINE_PAGE)));
         return modelSchema(properties, List.of("operation"));
     }
 
     static Map<String, Object> commandModelSchema() {
         return modelSchema(Map.ofEntries(
-                Map.entry("machine_id", modelString("target machine_id", 1, 180)),
-                Map.entry("command", modelString("shell command", 1, 65536)),
-                Map.entry("cwd", modelString("working directory hint", 1, 4096)),
-                Map.entry("env", Map.of("type", "object", "description", "non-secret env vars", "additionalProperties", modelString("value", 0, 8192))),
-                Map.entry("shell_session", Map.of("type", "string", "description", "session ID to persist cwd/env across calls", "minLength", 1, "maxLength", 64, "pattern", "^[A-Za-z0-9._-]+$")),
-                Map.entry("close_session", modelBoolean("destroy shell_session after command")),
-                Map.entry("background", modelBoolean("run as managed background process and return pid/task_id once alive")),
-                Map.entry("startup_wait_ms", modelInteger("for background: readiness probe window ms (default 1500)", 200, 10000)),
-                Map.entry("timeout_seconds", modelInteger("0 = agent default / durable", 0, 86400)),
-                Map.entry("wait_ms", modelInteger("sync wait ms (default 5000 online, 0 offline)", 0, 15000)),
-                Map.entry("limit", modelInteger("output UTF-8 byte budget (default 8192)", 1, MAX_OUTPUT_PAGE)),
-                Map.entry("source_encoding", modelString("source charset (default auto)", 1, 64)),
-                Map.entry("raw_output", modelBoolean("skip ANSI/CR sanitization (default false)")),
-                Map.entry("idempotency_key", Map.of("type", "string", "description", "retry key (exact retry only)", "minLength", 8, "maxLength", 128, "pattern", "^[A-Za-z0-9._:-]+$"))),
+                Map.entry("machine_id", modelString("machine_id", 1, 180)),
+                Map.entry("command", modelString("command", 1, 65536)),
+                Map.entry("cwd", modelString("cwd", 1, 4096)),
+                Map.entry("env", Map.of("type", "object", "description", "env map", "additionalProperties", modelString("val", 0, 8192))),
+                Map.entry("shell_session", Map.of("type", "string", "description", "session ID (persists cwd/env)", "minLength", 1, "maxLength", 64, "pattern", "^[A-Za-z0-9._-]+$")),
+                Map.entry("close_session", modelBoolean("close session after run")),
+                Map.entry("background", modelBoolean("daemon mode (returns pid/task_id)")),
+                Map.entry("startup_wait_ms", modelInteger("daemon readiness ms", 200, 10000)),
+                Map.entry("timeout_seconds", modelInteger("timeout s (0=default)", 0, 86400)),
+                Map.entry("wait_ms", modelInteger("wait ms", 0, 15000)),
+                Map.entry("limit", modelInteger("max bytes", 1, MAX_OUTPUT_PAGE)),
+                Map.entry("source_encoding", modelString("charset (auto)", 1, 64)),
+                Map.entry("raw_output", modelBoolean("raw ANSI/CR")),
+                Map.entry("idempotency_key", Map.of("type", "string", "description", "retry key", "minLength", 8, "maxLength", 128, "pattern", "^[A-Za-z0-9._:-]+$"))),
                 List.of("machine_id", "command"));
     }
 
     static Map<String, Object> filesReadModelSchema() {
         return modelSchema(Map.ofEntries(
-                Map.entry("machine_id", modelString("target machine_id", 1, 180)),
-                Map.entry("operation", modelEnum("roots, list, search, grep, stat, read",
+                Map.entry("machine_id", modelString("machine_id", 1, 180)),
+                Map.entry("operation", modelEnum("read op",
                         List.of("roots", "list", "search", "grep", "stat", "read"))),
-                Map.entry("path", modelString("host path (omit for roots)", 1, 16384)),
-                Map.entry("pattern", modelString("search glob or grep query", 1, 512)),
-                Map.entry("regex", modelBoolean("for grep: treat pattern as regex (default false)")),
-                Map.entry("case_sensitive", modelBoolean("for grep: case-sensitive match (default false)")),
-                Map.entry("glob", modelString("for grep: file glob filter e.g. '*.java'", 1, 512)),
-                Map.entry("context_lines", modelInteger("for grep: surrounding lines 0-3", 0, 3)),
-                Map.entry("start_line", modelInteger("for read: 1-based start line", 1, 10000000)),
-                Map.entry("end_line", modelInteger("for read: 1-based inclusive end line", 1, 10000000)),
-                Map.entry("number_lines", modelBoolean("for read: prefix line numbers")),
-                Map.entry("encoding", modelEnum("charset (default auto)",
+                Map.entry("path", modelString("path (omit for roots)", 1, 16384)),
+                Map.entry("pattern", modelString("glob or grep query", 1, 512)),
+                Map.entry("regex", modelBoolean("grep regex")),
+                Map.entry("case_sensitive", modelBoolean("grep case-sensitive")),
+                Map.entry("glob", modelString("grep file glob", 1, 512)),
+                Map.entry("context_lines", modelInteger("grep context 0-3", 0, 3)),
+                Map.entry("start_line", modelInteger("read 1-based start line", 1, 10000000)),
+                Map.entry("end_line", modelInteger("read 1-based end line", 1, 10000000)),
+                Map.entry("number_lines", modelBoolean("prefix line numbers")),
+                Map.entry("encoding", modelEnum("charset",
                         List.of("auto", "UTF-8", "GB18030", "UTF-16LE", "UTF-16BE"))),
-                Map.entry("offset", modelInteger("entry offset (list/search) or byte cursor (read)", 0, Long.MAX_VALUE)),
-                Map.entry("limit", modelInteger("list/search 1-100; grep 1-200; read 256-65536 bytes", 1, 65536)),
-                Map.entry("max_depth", modelInteger("search/grep depth (default 8)", 1, 32)),
-                Map.entry("max_entries", modelInteger("scan cap (default 10000)", 1, 100000)),
-                Map.entry("cwd", modelString("cwd hint for relative paths", 1, 4096)),
-                Map.entry("wait_ms", modelInteger("sync wait ms (default 5000 online, 0 offline)", 0, 15000)),
-                Map.entry("idempotency_key", Map.of("type", "string", "description", "retry key (exact retry only)", "minLength", 8, "maxLength", 128, "pattern", "^[A-Za-z0-9._:-]+$"))),
+                Map.entry("offset", modelInteger("entry offset or byte cursor", 0, Long.MAX_VALUE)),
+                Map.entry("limit", modelInteger("item/match/byte limit", 1, 65536)),
+                Map.entry("max_depth", modelInteger("max depth", 1, 32)),
+                Map.entry("max_entries", modelInteger("scan cap", 1, 100000)),
+                Map.entry("cwd", modelString("cwd", 1, 4096)),
+                Map.entry("wait_ms", modelInteger("wait ms", 0, 15000)),
+                Map.entry("idempotency_key", Map.of("type", "string", "description", "retry key", "minLength", 8, "maxLength", 128, "pattern", "^[A-Za-z0-9._:-]+$"))),
                 List.of("machine_id", "operation"));
     }
 
     static Map<String, Object> filesWriteModelSchema() {
         return modelSchema(Map.ofEntries(
-                Map.entry("machine_id", modelString("target machine_id", 1, 180)),
-                Map.entry("operation", modelEnum("write, edit, mkdir, copy, move, delete, archive, extract",
+                Map.entry("machine_id", modelString("machine_id", 1, 180)),
+                Map.entry("operation", modelEnum("write op",
                         List.of("write", "edit", "mkdir", "copy", "move", "delete", "archive", "extract"))),
-                Map.entry("path", modelString("target/source path", 1, 16384)),
-                Map.entry("destination_path", modelString("for copy/move/archive/extract: destination path", 1, 16384)),
-                Map.entry("content", modelString("for write: UTF-8 text (<=65536 bytes)", 0, 65536)),
-                Map.entry("old_text", modelString("for edit: exact existing text snippet", 1, 65536)),
-                Map.entry("new_text", modelString("for edit: replacement text", 0, 65536)),
-                Map.entry("replace_all", modelBoolean("for edit: replace every match (default false = unique match)")),
-                Map.entry("encoding", modelEnum("target encoding (default UTF-8 for write, auto for edit)",
+                Map.entry("path", modelString("path", 1, 16384)),
+                Map.entry("destination_path", modelString("dest path (copy/move/zip)", 1, 16384)),
+                Map.entry("content", modelString("write text", 0, 65536)),
+                Map.entry("old_text", modelString("edit target text", 1, 65536)),
+                Map.entry("new_text", modelString("edit replacement", 0, 65536)),
+                Map.entry("replace_all", modelBoolean("edit replace all")),
+                Map.entry("encoding", modelEnum("charset",
                         List.of("auto", "UTF-8", "GB18030", "UTF-16LE", "UTF-16BE"))),
-                Map.entry("bom", modelBoolean("for write: include BOM")),
-                Map.entry("recursive", modelBoolean("recursive mkdir/copy/delete (default false)")),
-                Map.entry("overwrite", modelBoolean("replace existing target (default false)")),
-                Map.entry("expected_sha256", modelString("for write/edit: conflict guard SHA-256", 64, 64)),
-                Map.entry("max_entries", modelInteger("entry cap (default 10000)", 1, 100000)),
-                Map.entry("max_bytes", modelInteger("byte cap (default 256 MiB)", 1, 4L * 1024 * 1024 * 1024)),
-                Map.entry("cwd", modelString("cwd hint for relative paths", 1, 4096)),
-                Map.entry("wait_ms", modelInteger("sync wait ms (default 5000 online, 0 offline)", 0, 15000)),
-                Map.entry("idempotency_key", Map.of("type", "string", "description", "retry key (exact retry only)", "minLength", 8, "maxLength", 128, "pattern", "^[A-Za-z0-9._:-]+$"))),
+                Map.entry("bom", modelBoolean("write BOM")),
+                Map.entry("recursive", modelBoolean("recursive")),
+                Map.entry("overwrite", modelBoolean("overwrite")),
+                Map.entry("expected_sha256", modelString("SHA-256 guard", 64, 64)),
+                Map.entry("max_entries", modelInteger("entry cap", 1, 100000)),
+                Map.entry("max_bytes", modelInteger("byte cap", 1, 4L * 1024 * 1024 * 1024)),
+                Map.entry("cwd", modelString("cwd", 1, 4096)),
+                Map.entry("wait_ms", modelInteger("wait ms", 0, 15000)),
+                Map.entry("idempotency_key", Map.of("type", "string", "description", "retry key", "minLength", 8, "maxLength", 128, "pattern", "^[A-Za-z0-9._:-]+$"))),
                 List.of("machine_id", "operation", "path"));
     }
 
     static Map<String, Object> desktopObserveModelSchema() {
         var properties = new LinkedHashMap<String, Object>();
-        properties.put("machine_id", modelString("target machine_id", 1, 180));
-        properties.put("operation", modelEnum("desktop observe operation",
+        properties.put("machine_id", modelString("machine_id", 1, 180));
+        properties.put("operation", modelEnum("observe op",
                 List.of("screenshot", "screenshot_region", "screens", "windows", "ui_tree", "clipboard_read")));
-        properties.put("screen", modelInteger("for screenshot: monitor index", 0, 32));
-        properties.put("window_title", modelString("for ui_tree: optional window title filter", 1, 512));
-        properties.put("max_width", modelInteger("for screenshot*: max width px (default 1280, 0=native)", 0, 16000));
-        properties.put("format", modelEnum("for screenshot*: jpeg (default) or png", List.of("jpeg", "png")));
-        properties.put("quality", modelInteger("for jpeg: quality 10-100 (default 80)", 10, 100));
-        properties.put("x", modelInteger("for screenshot_region: left x", -100000, 100000));
-        properties.put("y", modelInteger("for screenshot_region: top y", -100000, 100000));
-        properties.put("x2", modelInteger("for screenshot_region: right x", -100000, 100000));
-        properties.put("y2", modelInteger("for screenshot_region: bottom y", -100000, 100000));
-        properties.put("timeout_seconds", modelInteger("timeout seconds", 0, 86400));
-        properties.put("wait_ms", modelInteger("sync wait ms (default 5000 online, 0 offline)", 0, 15000));
-        properties.put("limit", modelInteger("output byte budget (default 8192)", 1, MAX_OUTPUT_PAGE));
+        properties.put("screen", modelInteger("monitor index", 0, 32));
+        properties.put("window_title", modelString("ui_tree window filter", 1, 512));
+        properties.put("max_width", modelInteger("max px width (0=native)", 0, 16000));
+        properties.put("format", modelEnum("format", List.of("jpeg", "png")));
+        properties.put("quality", modelInteger("jpeg quality", 10, 100));
+        properties.put("x", modelInteger("left x", -100000, 100000));
+        properties.put("y", modelInteger("top y", -100000, 100000));
+        properties.put("x2", modelInteger("right x", -100000, 100000));
+        properties.put("y2", modelInteger("bottom y", -100000, 100000));
+        properties.put("timeout_seconds", modelInteger("timeout s", 0, 86400));
+        properties.put("wait_ms", modelInteger("wait ms", 0, 15000));
+        properties.put("limit", modelInteger("max bytes", 1, MAX_OUTPUT_PAGE));
         properties.put("idempotency_key", Map.of("type", "string", "description", "retry key", "minLength", 8, "maxLength", 128, "pattern", "^[A-Za-z0-9._:-]+$"));
         return modelSchema(properties, List.of("machine_id", "operation"));
     }
 
     static Map<String, Object> desktopActModelSchema() {
         var properties = new LinkedHashMap<String, Object>();
-        properties.put("machine_id", modelString("target machine_id", 1, 180));
-        properties.put("operation", modelEnum("desktop GUI action",
+        properties.put("machine_id", modelString("machine_id", 1, 180));
+        properties.put("operation", modelEnum("GUI op",
                 List.of("launch", "click", "double_click", "right_click", "move", "drag", "shortcut", "type", "clipboard_write", "focus")));
-        properties.put("executable", modelString("for launch: executable path/name", 1, 4096));
-        properties.put("args", Map.of("type", "array", "description", "for launch: args", "items", modelString("arg", 0, 4096), "maxItems", 128));
-        properties.put("cwd", modelString("for launch: cwd", 1, 4096));
-        properties.put("ref", Map.of("type", "string", "description", "element ref from ui_tree e.g. 'e3'", "pattern", "^e[0-9]{1,6}$"));
-        properties.put("coord_space", modelEnum("native (default) or image (auto-scales from last screenshot)", List.of("native", "image")));
-        properties.put("text", modelString("for type (1..16384) or clipboard_write (0..65536)", 0, 65536));
-        properties.put("clear", modelBoolean("for type: Ctrl+A & Backspace before typing"));
-        properties.put("keys", Map.of("type", "array", "description", "for shortcut: key chord e.g. ['Control','S']", "items", modelString("key", 1, 64), "minItems", 1, "maxItems", 16));
-        properties.put("key", modelString("for shortcut: single key e.g. 'Enter'", 1, 64));
-        properties.put("x", modelInteger("start x", -100000, 100000));
-        properties.put("y", modelInteger("start y", -100000, 100000));
-        properties.put("x2", modelInteger("for drag: end x", -100000, 100000));
-        properties.put("y2", modelInteger("for drag: end y", -100000, 100000));
-        properties.put("duration_ms", modelInteger("for drag: ms", 0, 10000));
-        properties.put("window_title", modelString("for focus: partial title", 1, 512));
-        properties.put("timeout_seconds", modelInteger("timeout seconds", 0, 86400));
-        properties.put("wait_ms", modelInteger("sync wait ms (default 5000 online, 0 offline)", 0, 15000));
-        properties.put("limit", modelInteger("output byte budget (default 8192)", 1, MAX_OUTPUT_PAGE));
+        properties.put("executable", modelString("launch binary", 1, 4096));
+        properties.put("args", Map.of("type", "array", "description", "launch args", "items", modelString("arg", 0, 4096), "maxItems", 128));
+        properties.put("cwd", modelString("cwd", 1, 4096));
+        properties.put("ref", Map.of("type", "string", "description", "ui_tree ref e.g. e3", "pattern", "^e[0-9]{1,6}$"));
+        properties.put("coord_space", modelEnum("coord space", List.of("native", "image")));
+        properties.put("text", modelString("input/clipboard text", 0, 65536));
+        properties.put("clear", modelBoolean("clear field first"));
+        properties.put("keys", Map.of("type", "array", "description", "key chord", "items", modelString("key", 1, 64), "minItems", 1, "maxItems", 16));
+        properties.put("key", modelString("single key", 1, 64));
+        properties.put("x", modelInteger("x", -100000, 100000));
+        properties.put("y", modelInteger("y", -100000, 100000));
+        properties.put("x2", modelInteger("end x", -100000, 100000));
+        properties.put("y2", modelInteger("end y", -100000, 100000));
+        properties.put("duration_ms", modelInteger("drag ms", 0, 10000));
+        properties.put("window_title", modelString("focus title", 1, 512));
+        properties.put("timeout_seconds", modelInteger("timeout s", 0, 86400));
+        properties.put("wait_ms", modelInteger("wait ms", 0, 15000));
+        properties.put("limit", modelInteger("max bytes", 1, MAX_OUTPUT_PAGE));
         properties.put("idempotency_key", Map.of("type", "string", "description", "retry key", "minLength", 8, "maxLength", 128, "pattern", "^[A-Za-z0-9._:-]+$"));
         return modelSchema(properties, List.of("machine_id", "operation"));
     }
 
     static Map<String, Object> browserModelSchema() {
         var properties = new LinkedHashMap<String, Object>();
-        properties.put("machine_id", modelString("target machine_id", 1, 180));
+        properties.put("machine_id", modelString("machine_id", 1, 180));
         properties.put("action", modelEnum("browser action",
                 List.of("navigate", "observe", "click", "fill", "select", "press", "wait", "extract", "download", "screenshot")));
-        properties.put("url", modelString("for navigate: HTTP(S) URL", 1, 4096));
-        properties.put("ref", modelString("snapshot ref (XOR selector)", 1, 2048));
-        properties.put("selector", modelString("CSS/text selector (XOR ref)", 1, 2048));
-        properties.put("text", modelString("for fill: input text ('' clears)", 0, 65536));
-        properties.put("value", modelString("for select: option value", 1, 2048));
-        properties.put("keys", Map.of("type", "array", "description", "for press: key names", "items", modelString("key", 1, 64), "minItems", 1, "maxItems", 16));
-        properties.put("duration_ms", modelInteger("for wait: browser pause ms", 0, 15000));
-        properties.put("action_timeout_ms", modelInteger("per-action timeout ms", 1, 300000));
-        properties.put("include_snapshot", modelBoolean("return updated DOM snapshot"));
-        properties.put("detail", modelBoolean("include network/console diagnostics"));
-        properties.put("cwd", modelString("cwd hint", 1, 4096));
-        properties.put("timeout_seconds", modelInteger("task timeout seconds", 1, 86400));
-        properties.put("wait_ms", modelInteger("sync wait ms (default 5000 online, 0 offline)", 0, 15000));
-        properties.put("limit", modelInteger("output byte budget (default 8192)", 1, MAX_OUTPUT_PAGE));
+        properties.put("url", modelString("URL", 1, 4096));
+        properties.put("ref", modelString("DOM ref", 1, 2048));
+        properties.put("selector", modelString("CSS/text selector", 1, 2048));
+        properties.put("text", modelString("fill text ('' clears)", 0, 65536));
+        properties.put("value", modelString("select value", 1, 2048));
+        properties.put("keys", Map.of("type", "array", "description", "press keys", "items", modelString("key", 1, 64), "minItems", 1, "maxItems", 16));
+        properties.put("duration_ms", modelInteger("wait ms", 0, 15000));
+        properties.put("action_timeout_ms", modelInteger("action timeout ms", 1, 300000));
+        properties.put("include_snapshot", modelBoolean("include snapshot"));
+        properties.put("detail", modelBoolean("include diagnostics"));
+        properties.put("cwd", modelString("cwd", 1, 4096));
+        properties.put("timeout_seconds", modelInteger("timeout s", 1, 86400));
+        properties.put("wait_ms", modelInteger("wait ms", 0, 15000));
+        properties.put("limit", modelInteger("max bytes", 1, MAX_OUTPUT_PAGE));
         properties.put("idempotency_key", Map.of("type", "string", "description", "retry key", "minLength", 8, "maxLength", 128, "pattern", "^[A-Za-z0-9._:-]+$"));
         return modelSchema(properties, List.of("machine_id", "action"));
     }
 
     static Map<String, Object> artifactModelSchema() {
         var file = modelFileObjectSchema();
-        file.put("description", "for put: host file object");
+        file.put("description", "host file object");
         return modelSchema(Map.ofEntries(
-                Map.entry("operation", modelEnum("put (upload), get (download), read (inspect)", List.of("put", "get", "read"))),
-                Map.entry("delivery_mode", modelEnum("auto, inline, or async", List.of("auto", "inline", "async"))),
-                Map.entry("wait_ms", modelInteger("for put/get: sync wait ms", 0, 25000)),
-                Map.entry("machine_id", modelString("for put/get: machine_id", 1, 180)),
+                Map.entry("operation", modelEnum("transfer op", List.of("put", "get", "read"))),
+                Map.entry("delivery_mode", modelEnum("delivery mode", List.of("auto", "inline", "async"))),
+                Map.entry("wait_ms", modelInteger("wait ms", 0, 25000)),
+                Map.entry("machine_id", modelString("machine_id", 1, 180)),
                 Map.entry("file", file),
-                Map.entry("artifact_id", modelString("for read: artifact_id (XOR transfer_id)", 1, 180)),
-                Map.entry("transfer_id", modelString("for read: transfer_id (XOR artifact_id)", 1, 180)),
-                Map.entry("cursor", modelInteger("for read inline: text offset", 0, Long.MAX_VALUE)),
-                Map.entry("limit", modelInteger("for inline text: byte budget (default 8192)", 1, MAX_OUTPUT_PAGE)),
-                Map.entry("destination_path", modelString("for put: destination path", 1, 4096)),
-                Map.entry("source_path", modelString("for get: source path", 1, 4096)),
-                Map.entry("file_name", modelString("display name", 1, 512)),
-                Map.entry("mime_type", modelString("MIME type", 1, 256)),
-                Map.entry("expected_bytes", modelInteger("for put: expected bytes", 0L, 4L * 1024 * 1024 * 1024)),
-                Map.entry("expected_sha256", Map.of("type", "string", "description", "for put: SHA-256", "pattern", "^[A-Fa-f0-9]{64}$")),
-                Map.entry("overwrite", modelBoolean("for put: replace existing file")),
-                Map.entry("cwd", modelString("for put/get: cwd hint", 1, 4096)),
+                Map.entry("artifact_id", modelString("artifact_id", 1, 180)),
+                Map.entry("transfer_id", modelString("transfer_id", 1, 180)),
+                Map.entry("cursor", modelInteger("inline text offset", 0, Long.MAX_VALUE)),
+                Map.entry("limit", modelInteger("max bytes", 1, MAX_OUTPUT_PAGE)),
+                Map.entry("destination_path", modelString("put dest path", 1, 4096)),
+                Map.entry("source_path", modelString("get source path", 1, 4096)),
+                Map.entry("file_name", modelString("name", 1, 512)),
+                Map.entry("mime_type", modelString("MIME", 1, 256)),
+                Map.entry("expected_bytes", modelInteger("expected bytes", 0L, 4L * 1024 * 1024 * 1024)),
+                Map.entry("expected_sha256", Map.of("type", "string", "description", "SHA-256", "pattern", "^[A-Fa-f0-9]{64}$")),
+                Map.entry("overwrite", modelBoolean("overwrite")),
+                Map.entry("cwd", modelString("cwd", 1, 4096)),
                 Map.entry("idempotency_key", Map.of("type", "string", "description", "retry key", "minLength", 8, "maxLength", 128, "pattern", "^[A-Za-z0-9._:-]+$"))),
                 List.of("operation"));
     }
@@ -915,16 +915,16 @@ public class McpConfiguration {
     static Map<String, Object> taskReadModelSchema() {
         return modelSchema(Map.ofEntries(
                 Map.entry("task_id", modelString("task_id", 1, 180)),
-                Map.entry("cursor", modelInteger("forward byte offset (XOR tail_bytes)", 0, Integer.MAX_VALUE)),
-                Map.entry("tail_bytes", modelInteger("latest output bytes (XOR cursor)", 1, MAX_OUTPUT_PAGE)),
-                Map.entry("wait_ms", modelInteger("sync wait ms for change", 0, 20000)),
-                Map.entry("change_seq", modelInteger("wait until change_seq advances", 0, Long.MAX_VALUE)),
-                Map.entry("detail", modelBoolean("include timing/command metadata")),
-                Map.entry("include_output", modelBoolean("read output (default false with change_seq only)")),
-                Map.entry("include_artifact", modelBoolean("fetch image bytes inline")),
-                Map.entry("source_encoding", modelString("source charset (default auto)", 1, 64)),
-                Map.entry("raw_output", modelBoolean("skip ANSI/CR sanitization (default false)")),
-                Map.entry("limit", modelInteger("UTF-8 output byte budget (default 8192)", 1, MAX_OUTPUT_PAGE))),
+                Map.entry("cursor", modelInteger("byte cursor", 0, Integer.MAX_VALUE)),
+                Map.entry("tail_bytes", modelInteger("tail bytes", 1, MAX_OUTPUT_PAGE)),
+                Map.entry("wait_ms", modelInteger("wait ms", 0, 20000)),
+                Map.entry("change_seq", modelInteger("last change_seq", 0, Long.MAX_VALUE)),
+                Map.entry("detail", modelBoolean("detail metadata")),
+                Map.entry("include_output", modelBoolean("include output")),
+                Map.entry("include_artifact", modelBoolean("inline image")),
+                Map.entry("source_encoding", modelString("charset (auto)", 1, 64)),
+                Map.entry("raw_output", modelBoolean("raw ANSI/CR")),
+                Map.entry("limit", modelInteger("max bytes", 1, MAX_OUTPUT_PAGE))),
                 List.of("task_id"));
     }
 
