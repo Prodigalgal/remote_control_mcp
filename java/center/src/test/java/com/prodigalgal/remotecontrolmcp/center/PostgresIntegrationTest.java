@@ -1183,11 +1183,7 @@ class PostgresIntegrationTest {
         var beans = new StaticListableBeanFactory();
         beans.addBean("jdbc", jdbc);
         beans.addBean("transactions", transactions);
-        var tokens = new CenterTokenConfig(Map.of(
-                "REMOTE_CONTROL_MCP_CENTER_ENROLLMENT_TOKEN", "pg-artifact-enroll-token-1234567890",
-                "REMOTE_CONTROL_MCP_CENTER_ADMIN_TOKEN", "pg-artifact-admin-token-1234567890"));
-        var registry = new AgentRegistry(tokens, beans.getBeanProvider(JdbcTemplate.class),
-                beans.getBeanProvider(TransactionTemplate.class), null);
+        var registry = AgentRegistry.forTest("pg-artifact-enroll", jdbc, null);
         var spoolDir = java.nio.file.Files.createTempDirectory("rcm-gzip-test-");
         var pgStore = new PostgresArtifactStore(jdbc, transactions);
         var wrappedStore = new GzipArtifactStore(
@@ -1202,7 +1198,7 @@ class PostgresIntegrationTest {
         try {
             var regReq = new RegisterRequest("pg-artifact-host-" + UUID.randomUUID(), "pg-artifact-host",
                     "pg-artifact-host", "linux", "arm64", "v0.1.48", "/", List.of("command", "files"));
-            var reg = registry.register(regReq);
+            var reg = registry.register(regReq, "pg-artifact-enroll");
             machineId = reg.machineId();
 
             // 1. Direct PostgresArtifactStore (backend="postgres") on a real files task
