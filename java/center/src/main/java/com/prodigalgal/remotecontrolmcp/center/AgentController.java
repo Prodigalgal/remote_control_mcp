@@ -101,7 +101,7 @@ public final class AgentController {
     CompletableFuture<ResponseEntity<?>> poll(String authorization, String machineId,
                                               String transportCapabilities, String preferredTransport,
                                               PollRequest request, long waitMs) {
-        return poll(authorization, machineId, transportCapabilities, preferredTransport, null, request, waitMs);
+        return poll(authorization, machineId, transportCapabilities, preferredTransport, null, null, request, waitMs);
     }
 
     @PostMapping("/poll")
@@ -110,6 +110,7 @@ public final class AgentController {
                                                       @RequestHeader(value = TransportNegotiation.HEADER_CAPABILITIES, required = false) String transportCapabilities,
                                                       @RequestHeader(value = TransportNegotiation.HEADER_PREFERRED, required = false) String preferredTransport,
                                                       @RequestHeader(value = TransportNegotiation.HEADER_TELEMETRY_V2, required = false) String telemetryV2Header,
+                                                      @RequestHeader(value = TransportNegotiation.HEADER_WS_ACTIVE, required = false) String wsActiveHeader,
                                                       @RequestBody PollRequest request,
                                                       @RequestParam(value = "wait_ms", defaultValue = "0") long waitMs) {
         return execute(() -> {
@@ -122,6 +123,11 @@ public final class AgentController {
             var effectiveAfterPoll = pollResult.telemetryEnabled();
             var selectedTransport = TransportNegotiation.select(transportCapabilities, preferredTransport,
                     java.util.Set.of(TransportNegotiation.HTTPS));
+            var agentClaimsWs = "1".equals(wsActiveHeader == null ? "" : wsActiveHeader.trim())
+                    || (request.telemetry() != null
+                    && TransportNegotiation.WEBSOCKET.equalsIgnoreCase(request.telemetry().wakeTransport()));
+            var requestWsReconnect = normalizedWait == 0 && agentClaimsWs
+                    && wakes != null && !wakes.hasClusterSession(machineId);
             if (normalizedWait > 0 && wakes != null) {
                 return ResponseEntity.ok().header("X-RCM-Long-Poll", "accepted")
                         .header(TransportNegotiation.HEADER_USER_CONTEXT, TransportNegotiation.USER_CONTEXT_VERSION)
@@ -131,12 +137,16 @@ public final class AgentController {
                         .header(TransportNegotiation.HEADER_CAPABILITIES, TransportNegotiation.SERVER_CAPABILITIES)
                         .header(TransportNegotiation.HEADER_SELECTED, selectedTransport).body(response);
             }
-            return ResponseEntity.ok().header(TransportNegotiation.HEADER_CAPABILITIES, TransportNegotiation.SERVER_CAPABILITIES)
+            var reply = ResponseEntity.ok().header(TransportNegotiation.HEADER_CAPABILITIES, TransportNegotiation.SERVER_CAPABILITIES)
                     .header(TransportNegotiation.HEADER_USER_CONTEXT, TransportNegotiation.USER_CONTEXT_VERSION)
                     .header(TransportNegotiation.HEADER_TELEMETRY, TransportNegotiation.TELEMETRY_VERSION)
                     .header(TransportNegotiation.HEADER_TELEMETRY_V2, TransportNegotiation.TELEMETRY_V2_VERSION)
                     .header(TransportNegotiation.HEADER_TELEMETRY_ENABLED, Boolean.toString(effectiveAfterPoll))
-                    .header(TransportNegotiation.HEADER_SELECTED, selectedTransport).body(response);
+                    .header(TransportNegotiation.HEADER_SELECTED, selectedTransport);
+            if (requestWsReconnect) {
+                reply.header(TransportNegotiation.HEADER_WS_RECONNECT, "true");
+            }
+            return reply.body(response);
         });
     }
 

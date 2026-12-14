@@ -45,6 +45,7 @@ public final class AgentWakeRegistry implements AutoCloseable {
     // while still letting the reconnect path notice a broken connection.
     private static final int NOTIFICATION_WAIT_MILLIS = 30_000;
     private static final long KEEPALIVE_INTERVAL_MILLIS = 25_000L;
+    private static final int WS_PRESENCE_TTL_SECONDS = 90;
     private final Map<String, Set<WebSocketSession>> sessions = new ConcurrentHashMap<>();
     private final Map<String, WaitState> waitStates = new ConcurrentHashMap<>();
     private final ExecutorService sender = Executors.newVirtualThreadPerTaskExecutor();
@@ -91,8 +92,9 @@ public final class AgentWakeRegistry implements AutoCloseable {
                 return false;
             }
             ensureKeepaliveStarted();
-            return true;
         }
+        markValkeyPresence(normalized);
+        return true;
     }
 
     public void unregister(String machineId, WebSocketSession session) {
@@ -105,7 +107,56 @@ public final class AgentWakeRegistry implements AutoCloseable {
             sessions.remove(normalized, connected);
             waitStates.computeIfPresent(normalized, (ignored, state) ->
                     state.references.get() <= 0 ? null : state);
+            clearValkeyPresenceAsync(normalized);
         }
+    }
+
+    /** Ground-truth count of open WebSocket sessions held by this Center replica. */
+    public int activeSessionCount() {
+        return sessionCount.get();
+    }
+
+    /** Ground-truth count of distinct machines connected via WebSocket to this Center replica. */
+    public int activeMachineCount() {
+        return sessions.size();
+    }
+
+    /** True when this Center replica holds at least one open WebSocket session for the machine. */
+    public boolean hasLocalSession(String machineId) {
+        if (machineId == null || machineId.isBlank()) return false;
+        return hasSessions(machineId.trim());
+    }
+
+    /**
+     * Refresh the cluster-wide Valkey WebSocket lease for a machine (called when
+     * an application-level ping frame arrives from the Agent).
+     */
+    public void touchPresence(String machineId) {
+        if (closed.get() || machineId == null || machineId.isBlank()) return;
+        if (valkey == null || !valkey.isEnabled()) return;
+        var normalized = machineId.trim();
+        database.execute(() -> markValkeyPresence(normalized));
+    }
+
+    /**
+     * Authoritative cluster-wide check used by {@code /agent/v1/poll} to detect
+     * half-open zombie Agent sockets. Returns {@code true} conservatively when
+     * cluster-wide state cannot be queried (e.g. Valkey circuit open or
+     * multi-replica mode without Valkey) so transient outages never cause
+     * reconnect storms.
+     */
+    public boolean hasClusterSession(String machineId) {
+        if (machineId == null || machineId.isBlank()) return false;
+        var normalized = machineId.trim();
+        if (hasSessions(normalized)) return true;
+        if (valkey != null && valkey.isEnabled()) {
+            if (!valkey.isAvailable()) return true;
+            var owner = valkey.getString(wsPresenceKey(normalized));
+            return owner != null && !owner.isBlank();
+        }
+        // Without Valkey: in single-replica memory mode local state is complete;
+        // in PostgreSQL multi-replica mode another pod may hold the socket.
+        return dataSource != null;
     }
 
     /** Capture the per-machine wake sequence before a long-poll row read. */
@@ -249,12 +300,63 @@ public final class AgentWakeRegistry implements AutoCloseable {
                 return;
             }
             if (closed.get() || sessions.isEmpty()) continue;
+            var activeMachines = new java.util.ArrayList<String>();
             for (var entry : sessions.entrySet()) {
                 var machineId = entry.getKey();
-                for (var session : Set.copyOf(entry.getValue())) {
-                    sender.execute(() -> sendPing(machineId, session));
+                var openSet = Set.copyOf(entry.getValue());
+                if (!openSet.isEmpty()) {
+                    activeMachines.add(machineId);
+                    for (var session : openSet) {
+                        sender.execute(() -> sendPing(machineId, session));
+                    }
                 }
             }
+            renewValkeyPresenceBatch(activeMachines);
+        }
+    }
+
+    private String wsPresenceKey(String machineId) {
+        return valkey.config().key("ws:" + machineId);
+    }
+
+    private void markValkeyPresence(String machineId) {
+        if (valkey == null || !valkey.isEnabled() || !valkey.isAvailable()) return;
+        try {
+            valkey.setStringEx(wsPresenceKey(machineId), instanceId, WS_PRESENCE_TTL_SECONDS);
+        } catch (RuntimeException ignored) {
+            // Presence lease is best-effort; never fail WebSocket handshake.
+        }
+    }
+
+    private void renewValkeyPresenceBatch(java.util.List<String> machineIds) {
+        if (machineIds.isEmpty() || valkey == null || !valkey.isEnabled() || !valkey.isAvailable()) return;
+        try {
+            var commands = new java.util.ArrayList<java.util.List<byte[]>>(machineIds.size());
+            var ttl = Integer.toString(WS_PRESENCE_TTL_SECONDS);
+            for (var id : machineIds) {
+                commands.add(ValkeyRespClient.cmd("SET", wsPresenceKey(id), instanceId, "EX", ttl));
+            }
+            valkey.executePipeline(commands);
+        } catch (RuntimeException ignored) {
+            // Best-effort lease renewal; next 25s tick or client ping refreshes it.
+        }
+    }
+
+    private void clearValkeyPresenceAsync(String machineId) {
+        if (closed.get() || valkey == null || !valkey.isEnabled()) return;
+        database.execute(() -> clearValkeyPresenceIfOwned(machineId));
+    }
+
+    private void clearValkeyPresenceIfOwned(String machineId) {
+        if (valkey == null || !valkey.isEnabled() || !valkey.isAvailable()) return;
+        try {
+            var key = wsPresenceKey(machineId);
+            var owner = valkey.getString(key);
+            if (instanceId.equals(owner)) {
+                valkey.del(key);
+            }
+        } catch (RuntimeException ignored) {
+            // Best-effort cleanup; 90s TTL expires naturally.
         }
     }
 
@@ -355,6 +457,9 @@ public final class AgentWakeRegistry implements AutoCloseable {
         if (!closed.compareAndSet(false, true)) return;
         var keepalive = keepaliveThread;
         if (keepalive != null) keepalive.interrupt();
+        for (var machineId : Set.copyOf(sessions.keySet())) {
+            clearValkeyPresenceIfOwned(machineId);
+        }
         waitStates.values().forEach(state -> {
             state.lock.lock();
             try {

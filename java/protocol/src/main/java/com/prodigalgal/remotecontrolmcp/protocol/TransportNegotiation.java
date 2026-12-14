@@ -22,6 +22,8 @@ public final class TransportNegotiation {
     public static final String HEADER_TELEMETRY_V2 = "X-RCM-Agent-Telemetry-V2";
     public static final String TELEMETRY_V2_VERSION = "1";
     public static final String HEADER_TELEMETRY_ENABLED = "X-RCM-Agent-Telemetry-Enabled";
+    public static final String HEADER_WS_ACTIVE = "X-RCM-WS-Active";
+    public static final String HEADER_WS_RECONNECT = "X-RCM-WS-Reconnect";
 
     public static final String HTTPS = "https";
     public static final String WEBSOCKET = "websocket";

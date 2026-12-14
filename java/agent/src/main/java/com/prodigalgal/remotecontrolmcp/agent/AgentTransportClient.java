@@ -45,6 +45,7 @@ public final class AgentTransportClient implements AgentTransport {
     private final AtomicBoolean telemetrySupported = new AtomicBoolean();
     private final AtomicBoolean telemetryV2Supported = new AtomicBoolean();
     private final AtomicBoolean remoteTelemetryEnabled = new AtomicBoolean(true);
+    private final AtomicBoolean wsReconnectRequested = new AtomicBoolean();
     private volatile Integer lastPollRttMs;
     private volatile String selectedTransport = TransportNegotiation.HTTPS;
 
@@ -164,13 +165,17 @@ public final class AgentTransportClient implements AgentTransport {
         var waitMillis = waitForWork ? (longPollSeconds * 1000L) : 0L;
         var endpoint = URI.create(centerUrl.resolve("/agent/v1/poll").toString()
                 + "?wait_ms=" + waitMillis);
-        var request = newRequest(endpoint)
+        var requestBuilder = newRequest(endpoint)
                 .timeout(requestTimeout)
                 .header("Authorization", "Bearer " + token)
                 .header("X-Machine-ID", machineId)
                 .header("Content-Type", "application/json")
                 .header("Accept", "application/json")
-                .header(TransportNegotiation.HEADER_TELEMETRY_V2, TransportNegotiation.TELEMETRY_V2_VERSION)
+                .header(TransportNegotiation.HEADER_TELEMETRY_V2, TransportNegotiation.TELEMETRY_V2_VERSION);
+        if (!waitForWork) {
+            requestBuilder.header(TransportNegotiation.HEADER_WS_ACTIVE, "1");
+        }
+        var request = requestBuilder
                 .POST(HttpRequest.BodyPublishers.ofByteArray(JsonCodec.write(poll)))
                 .build();
         var startedNanos = System.nanoTime();
@@ -204,6 +209,10 @@ public final class AgentTransportClient implements AgentTransport {
         if (ok) {
             var enabledHeader = response.headers().firstValue(TransportNegotiation.HEADER_TELEMETRY_ENABLED);
             remoteTelemetryEnabled.set(enabledHeader.map(v -> !"false".equalsIgnoreCase(v.trim())).orElse(true));
+            var reconnectHeader = response.headers().firstValue(TransportNegotiation.HEADER_WS_RECONNECT);
+            if (reconnectHeader.map(v -> "true".equalsIgnoreCase(v.trim())).orElse(false)) {
+                wsReconnectRequested.set(true);
+            }
         }
     }
 
@@ -215,6 +224,11 @@ public final class AgentTransportClient implements AgentTransport {
     @Override
     public Integer lastPollRttMs() {
         return lastPollRttMs;
+    }
+
+    @Override
+    public boolean consumeWebSocketReconnectRequested() {
+        return wsReconnectRequested.getAndSet(false);
     }
 
     @Override

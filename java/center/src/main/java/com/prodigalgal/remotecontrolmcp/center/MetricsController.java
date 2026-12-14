@@ -30,6 +30,7 @@ public final class MetricsController {
     private final ValkeyRespClient valkey;
     private final ValkeyAgentLiveStateStore liveState;
     private final ValkeyTaskOutputBuffer outputBuffer;
+    private final AgentWakeRegistry wakes;
 
     public MetricsController(CenterTokenConfig tokens, AgentRegistry agents, TaskService tasks,
                              UpgradeService upgrades, AuditService audit, CenterAsyncExecutor async) {
@@ -39,7 +40,7 @@ public final class MetricsController {
     public MetricsController(CenterTokenConfig tokens, AgentRegistry agents, TaskService tasks,
                              UpgradeService upgrades, AuditService audit, CenterAsyncExecutor async,
                              ArtifactTransferService transfers) {
-        this(tokens, agents, tasks, upgrades, audit, async, transfers, null, null, null);
+        this(tokens, agents, tasks, upgrades, audit, async, transfers, null, null, null, null);
     }
 
     @Autowired
@@ -48,18 +49,28 @@ public final class MetricsController {
                              ObjectProvider<ArtifactTransferService> transferProvider,
                              ObjectProvider<ValkeyRespClient> valkeyProvider,
                              ObjectProvider<ValkeyAgentLiveStateStore> liveStateProvider,
-                             ObjectProvider<ValkeyTaskOutputBuffer> outputBufferProvider) {
+                             ObjectProvider<ValkeyTaskOutputBuffer> outputBufferProvider,
+                             ObjectProvider<AgentWakeRegistry> wakeProvider) {
         this(tokens, agents, tasks, upgrades, audit, async,
                 transferProvider == null ? null : transferProvider.getIfAvailable(),
                 valkeyProvider == null ? null : valkeyProvider.getIfAvailable(),
                 liveStateProvider == null ? null : liveStateProvider.getIfAvailable(),
-                outputBufferProvider == null ? null : outputBufferProvider.getIfAvailable());
+                outputBufferProvider == null ? null : outputBufferProvider.getIfAvailable(),
+                wakeProvider == null ? null : wakeProvider.getIfAvailable());
     }
 
     MetricsController(CenterTokenConfig tokens, AgentRegistry agents, TaskService tasks,
                       UpgradeService upgrades, AuditService audit, CenterAsyncExecutor async,
                       ArtifactTransferService transfers, ValkeyRespClient valkey,
                       ValkeyAgentLiveStateStore liveState, ValkeyTaskOutputBuffer outputBuffer) {
+        this(tokens, agents, tasks, upgrades, audit, async, transfers, valkey, liveState, outputBuffer, null);
+    }
+
+    MetricsController(CenterTokenConfig tokens, AgentRegistry agents, TaskService tasks,
+                      UpgradeService upgrades, AuditService audit, CenterAsyncExecutor async,
+                      ArtifactTransferService transfers, ValkeyRespClient valkey,
+                      ValkeyAgentLiveStateStore liveState, ValkeyTaskOutputBuffer outputBuffer,
+                      AgentWakeRegistry wakes) {
         this.tokens = tokens;
         this.agents = agents;
         this.tasks = tasks;
@@ -70,6 +81,7 @@ public final class MetricsController {
         this.valkey = valkey;
         this.liveState = liveState;
         this.outputBuffer = outputBuffer;
+        this.wakes = wakes;
     }
 
     @GetMapping(value = "/metrics", produces = "text/plain")
@@ -98,6 +110,14 @@ public final class MetricsController {
         lineDouble(builder, "remote_control_mcp_machines_online_ratio",
                 "Ratio of registered machines with a fresh heartbeat.",
                 machinesTotal <= 0 ? 0.0 : (double) machinesOnline / machinesTotal);
+        if (wakes != null) {
+            line(builder, "remote_control_mcp_center_websocket_sessions",
+                    "Live Agent WebSocket wake sessions currently held by this Center replica.",
+                    "gauge", wakes.activeSessionCount());
+            line(builder, "remote_control_mcp_center_websocket_machines",
+                    "Distinct machines with a live Agent WebSocket wake session on this Center replica.",
+                    "gauge", wakes.activeMachineCount());
+        }
         appendAgentTelemetryMetrics(builder, machines);
         builder.append("# HELP remote_control_mcp_tasks_total Persisted tasks by status.\n");
         builder.append("# TYPE remote_control_mcp_tasks_total gauge\n");
