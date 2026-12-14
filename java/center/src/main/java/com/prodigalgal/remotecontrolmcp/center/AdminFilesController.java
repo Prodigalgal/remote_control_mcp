@@ -13,6 +13,7 @@ import java.util.concurrent.CompletableFuture;
 @RestController
 @RequestMapping("/api/v1/admin")
 public final class AdminFilesController {
+    private static final java.util.logging.Logger LOG = java.util.logging.Logger.getLogger(AdminFilesController.class.getName());
     private final CenterTokenConfig tokens;
     private final AgentRegistry agents;
     private final TaskService tasks;
@@ -118,6 +119,9 @@ public final class AdminFilesController {
             while ((cause instanceof java.util.concurrent.CompletionException || cause instanceof java.util.concurrent.ExecutionException)
                     && cause.getCause() != null) cause = cause.getCause();
             var status = cause instanceof SecurityException ? HttpStatus.UNAUTHORIZED : cause instanceof IllegalArgumentException ? HttpStatus.BAD_REQUEST : HttpStatus.INTERNAL_SERVER_ERROR;
+            if (status == HttpStatus.INTERNAL_SERVER_ERROR) {
+                LOG.log(java.util.logging.Level.WARNING, "unexpected admin files API error: " + SensitiveValueRedactor.redact(cause.getMessage() == null ? "request failed" : cause.getMessage()), cause);
+            }
             return ResponseEntity.status(status).cacheControl(CacheControl.noStore()).body(Map.of("error", status == HttpStatus.INTERNAL_SERVER_ERROR ? "file operation request failed" : SensitiveValueRedactor.redact(cause.getMessage() == null ? "request failed" : cause.getMessage())));
         });
     }

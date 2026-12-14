@@ -1,0 +1,28 @@
+databaseChangeLog:
+  - changeSet:
+      id: 046-artifact-storage-backend-check
+      author: remote-control-mcp
+      labels: artifact,storage
+      contexts: postgres
+      runInTransaction: true
+      preConditions:
+        - dbms:
+            type: postgresql
+      changes:
+        - sql:
+            splitStatements: true
+            sql: |
+              ALTER TABLE rcm_task_artifact
+                  DROP CONSTRAINT IF EXISTS ck_rcm_artifact_storage_backend;
+              ALTER TABLE rcm_task_artifact
+                  ADD CONSTRAINT ck_rcm_artifact_storage_backend
+                  CHECK (storage_backend ~ '^(inline|memory|filesystem|postgres|http|s3)(\+(dedup|gzip))*$');
+      rollback:
+        - sql:
+            splitStatements: true
+            sql: |
+              ALTER TABLE rcm_task_artifact
+                  DROP CONSTRAINT IF EXISTS ck_rcm_artifact_storage_backend;
+              ALTER TABLE rcm_task_artifact
+                  ADD CONSTRAINT ck_rcm_artifact_storage_backend
+                  CHECK (storage_backend IN ('inline', 'filesystem', 's3'));

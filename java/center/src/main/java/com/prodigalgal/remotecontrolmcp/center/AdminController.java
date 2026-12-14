@@ -33,6 +33,7 @@ import org.springframework.beans.factory.ObjectProvider;
 @RestController
 @RequestMapping("/api/v1/admin")
 public final class AdminController {
+    private static final java.util.logging.Logger LOG = java.util.logging.Logger.getLogger(AdminController.class.getName());
     private final CenterTokenConfig tokens;
     private final AgentRegistry agents;
     private final TaskService tasks;
@@ -1067,6 +1068,7 @@ public final class AdminController {
         if (exception instanceof IllegalArgumentException) {
             return ResponseEntity.badRequest().body(Map.of("error", message(exception)));
         }
+        LOG.log(java.util.logging.Level.WARNING, "unexpected admin API error: " + message(exception), exception);
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(Map.of("error", "internal error"));
     }
 
