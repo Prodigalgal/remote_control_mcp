@@ -87,3 +87,5 @@ databaseChangeLog:
       file: db/changelog/044-telemetry-control.yaml
   - include:
       file: db/changelog/045-telemetry-history.yaml
+  - include:
+      file: db/changelog/046-artifact-storage-backend-check.yaml

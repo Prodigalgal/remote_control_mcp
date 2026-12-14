@@ -39,6 +39,7 @@ import org.springframework.http.ContentDisposition;
 @RestController
 @RequestMapping("/agent/v1")
 public final class AgentController {
+    private static final java.util.logging.Logger LOG = java.util.logging.Logger.getLogger(AgentController.class.getName());
     private static final int MAX_OUTPUT_REQUEST_BASE64 = 256 * 1024;
     private static final int MAX_ARTIFACT_REQUEST_BASE64 = 12 * 1024 * 1024;
     private static final long MAX_LONG_POLL_MS = 25_000L;
@@ -510,6 +511,7 @@ public final class AgentController {
         if (exception instanceof IllegalArgumentException) {
             return ResponseEntity.badRequest().body(java.util.Map.of("error", message(exception)));
         }
+        LOG.log(java.util.logging.Level.WARNING, "unexpected agent API error: " + message(exception), exception);
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(java.util.Map.of("error", "internal error"));
     }
 

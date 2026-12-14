@@ -21,6 +21,7 @@ import javax.sql.DataSource;
 import org.postgresql.PGConnection;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Component;
+import org.springframework.web.socket.PingMessage;
 import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketSession;
 import org.springframework.web.socket.CloseStatus;
@@ -43,6 +44,7 @@ public final class AgentWakeRegistry implements AutoCloseable {
     // not an infinite wait. A bounded socket wait avoids an idle hot loop
     // while still letting the reconnect path notice a broken connection.
     private static final int NOTIFICATION_WAIT_MILLIS = 30_000;
+    private static final long KEEPALIVE_INTERVAL_MILLIS = 25_000L;
     private final Map<String, Set<WebSocketSession>> sessions = new ConcurrentHashMap<>();
     private final Map<String, WaitState> waitStates = new ConcurrentHashMap<>();
     private final ExecutorService sender = Executors.newVirtualThreadPerTaskExecutor();
@@ -53,6 +55,8 @@ public final class AgentWakeRegistry implements AutoCloseable {
     private final Set<String> pendingDatabaseSignals = ConcurrentHashMap.newKeySet();
     private final AtomicInteger sessionCount = new AtomicInteger();
     private final AtomicReference<Connection> listenerConnection = new AtomicReference<>();
+    private final AtomicBoolean keepaliveStarted = new AtomicBoolean();
+    private volatile Thread keepaliveThread;
     private final AtomicBoolean closed = new AtomicBoolean();
 
     @org.springframework.beans.factory.annotation.Autowired
@@ -86,6 +90,7 @@ public final class AgentWakeRegistry implements AutoCloseable {
                 releaseSession();
                 return false;
             }
+            ensureKeepaliveStarted();
             return true;
         }
     }
@@ -230,6 +235,47 @@ public final class AgentWakeRegistry implements AutoCloseable {
         }
     }
 
+    private void ensureKeepaliveStarted() {
+        if (!keepaliveStarted.compareAndSet(false, true)) return;
+        keepaliveThread = Thread.ofVirtual().name("rcm-agent-ws-keepalive").start(this::keepaliveLoop);
+    }
+
+    private void keepaliveLoop() {
+        while (!closed.get() && !Thread.currentThread().isInterrupted()) {
+            try {
+                Thread.sleep(KEEPALIVE_INTERVAL_MILLIS);
+            } catch (InterruptedException exception) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+            if (closed.get() || sessions.isEmpty()) continue;
+            for (var entry : sessions.entrySet()) {
+                var machineId = entry.getKey();
+                for (var session : Set.copyOf(entry.getValue())) {
+                    sender.execute(() -> sendPing(machineId, session));
+                }
+            }
+        }
+    }
+
+    private void sendPing(String machineId, WebSocketSession session) {
+        if (!session.isOpen()) {
+            unregister(machineId, session);
+            return;
+        }
+        try {
+            synchronized (session) {
+                if (session.isOpen()) {
+                    session.sendMessage(new PingMessage());
+                }
+            }
+        } catch (IOException | RuntimeException exception) {
+            LOG.log(Level.FINE, "Agent WebSocket keepalive ping failed; closing stale session", exception);
+            unregister(machineId, session);
+            rejectSession(session);
+        }
+    }
+
     private void publish(String machineId) {
         var payload = instanceId + "|" + machineId;
         if (valkey != null && valkey.isEnabled()
@@ -307,6 +353,8 @@ public final class AgentWakeRegistry implements AutoCloseable {
     @Override
     public void close() {
         if (!closed.compareAndSet(false, true)) return;
+        var keepalive = keepaliveThread;
+        if (keepalive != null) keepalive.interrupt();
         waitStates.values().forEach(state -> {
             state.lock.lock();
             try {

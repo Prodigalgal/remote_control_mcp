@@ -29,6 +29,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Base64;
+import java.util.HexFormat;
 import java.util.Set;
 import java.util.UUID;
 import java.util.HashSet;
@@ -1174,6 +1175,106 @@ class PostgresIntegrationTest {
             if (valkeyTaskId != null) jdbc.update("DELETE FROM rcm_task WHERE task_id = ?", valkeyTaskId);
             if (valkeyMachineId != null) jdbc.update("DELETE FROM rcm_agent WHERE agent_id = ?", valkeyMachineId);
             jdbc.update("DELETE FROM rcm_principal WHERE principal_id = ?", valkeyPrincipalId);
+        }
+    }
+
+    @Test
+    void postgresArtifactStorePersistsFilesTaskArtifactAndWrappedBackends() throws Exception {
+        var beans = new StaticListableBeanFactory();
+        beans.addBean("jdbc", jdbc);
+        beans.addBean("transactions", transactions);
+        var tokens = new CenterTokenConfig(Map.of(
+                "REMOTE_CONTROL_MCP_CENTER_ENROLLMENT_TOKEN", "pg-artifact-enroll-token-1234567890",
+                "REMOTE_CONTROL_MCP_CENTER_ADMIN_TOKEN", "pg-artifact-admin-token-1234567890"));
+        var registry = new AgentRegistry(tokens, beans.getBeanProvider(JdbcTemplate.class),
+                beans.getBeanProvider(TransactionTemplate.class), null);
+        var spoolDir = java.nio.file.Files.createTempDirectory("rcm-gzip-test-");
+        var pgStore = new PostgresArtifactStore(jdbc, transactions);
+        var wrappedStore = new GzipArtifactStore(
+                new ContentAddressedArtifactStore(pgStore),
+                spoolDir);
+
+        String machineId = null;
+        String filesTaskId = null;
+        String filesObjectKey = null;
+        String wrappedTaskId = null;
+        String wrappedObjectKey = null;
+        try {
+            var regReq = new RegisterRequest("pg-artifact-host-" + UUID.randomUUID(), "pg-artifact-host",
+                    "pg-artifact-host", "linux", "arm64", "v0.1.48", "/", List.of("command", "files"));
+            var reg = registry.register(regReq);
+            machineId = reg.machineId();
+
+            // 1. Direct PostgresArtifactStore (backend="postgres") on a real files task
+            beans.addBean("artifactStore", pgStore);
+            var pgTasks = new TaskService(registry,
+                    beans.getBeanProvider(JdbcTemplate.class),
+                    beans.getBeanProvider(TransactionTemplate.class),
+                    beans.getBeanProvider(AgentWakeRegistry.class),
+                    beans.getBeanProvider(TaskChangeRegistry.class),
+                    beans.getBeanProvider(ArtifactStore.class),
+                    beans.getBeanProvider(AuditService.class),
+                    beans.getBeanProvider(ExecutionSessionService.class),
+                    beans.getBeanProvider(McpQuotaService.class),
+                    beans.getBeanProvider(ValkeyTaskOutputBuffer.class));
+            var listJson = "{\"operation\":\"list\",\"path\":\"/\",\"entries\":[{\"name\":\"etc\",\"type\":\"directory\"}]}";
+            var listBytes = listJson.getBytes(StandardCharsets.UTF_8);
+            var listSha = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(listBytes));
+            var createdFiles = pgTasks.create(new CreateTaskRequest(machineId,
+                    new TaskCommand("", TaskKind.FILES, "files", "{\"operation\":\"list\",\"path\":\"/\"}", "/", Map.of(), 60, null, Instant.now()),
+                    "pg-files-" + UUID.randomUUID()), "admin", TaskOrigin.configured());
+            filesTaskId = createdFiles.id();
+            var leasedFiles = pgTasks.poll(machineId, new PollRequest(List.of(), 1, List.of("files"), regReq.metadata())).task();
+            assertNotNull(leasedFiles);
+            pgTasks.updateState(machineId, filesTaskId, new TaskUpdateRequest(TaskStatus.RUNNING, null, null, Instant.now(), null, false), leasedFiles.attempt());
+            var uploaded = pgTasks.appendArtifact(machineId, filesTaskId, "application/vnd.rcm.files+json", listSha, listBytes, leasedFiles.attempt());
+            assertEquals(listBytes.length, uploaded.bytes());
+            pgTasks.updateState(machineId, filesTaskId, new TaskUpdateRequest(TaskStatus.COMPLETED, 0, null, null, Instant.now(), false), leasedFiles.attempt());
+
+            var backend = jdbc.queryForObject("SELECT storage_backend FROM rcm_task_artifact WHERE task_id = ?", String.class, filesTaskId);
+            filesObjectKey = jdbc.queryForObject("SELECT object_key FROM rcm_task_artifact WHERE task_id = ?", String.class, filesTaskId);
+            assertEquals("postgres", backend);
+            var completedView = new TaskView(pgTasks.findFor(TaskOrigin.configured(), filesTaskId).orElseThrow());
+            var parsedFiles = FileOperationService.result(pgTasks, TaskOrigin.configured(), completedView);
+            assertNotNull(parsedFiles);
+            assertEquals("list", parsedFiles.get("operation"));
+
+            // 2. Wrapped PostgresArtifactStore (backend="postgres+dedup+gzip")
+            var wrappedBeans = new StaticListableBeanFactory();
+            wrappedBeans.addBean("jdbc", jdbc);
+            wrappedBeans.addBean("transactions", transactions);
+            wrappedBeans.addBean("artifactStore", wrappedStore);
+            var wrappedTasks = new TaskService(registry,
+                    wrappedBeans.getBeanProvider(JdbcTemplate.class),
+                    wrappedBeans.getBeanProvider(TransactionTemplate.class),
+                    wrappedBeans.getBeanProvider(AgentWakeRegistry.class),
+                    wrappedBeans.getBeanProvider(TaskChangeRegistry.class),
+                    wrappedBeans.getBeanProvider(ArtifactStore.class),
+                    wrappedBeans.getBeanProvider(AuditService.class),
+                    wrappedBeans.getBeanProvider(ExecutionSessionService.class),
+                    wrappedBeans.getBeanProvider(McpQuotaService.class),
+                    wrappedBeans.getBeanProvider(ValkeyTaskOutputBuffer.class));
+            var compressible = ("{\"operation\":\"list\",\"entries\":[" + "\"entry-item\",".repeat(64) + "\"end\"]}").getBytes(StandardCharsets.UTF_8);
+            var compSha = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(compressible));
+            var createdWrapped = wrappedTasks.create(new CreateTaskRequest(machineId,
+                    new TaskCommand("", TaskKind.FILES, "files", "{\"operation\":\"roots\"}", "/", Map.of(), 60, null, Instant.now()),
+                    "pg-wrapped-" + UUID.randomUUID()), "admin", TaskOrigin.configured());
+            wrappedTaskId = createdWrapped.id();
+            var leasedWrapped = wrappedTasks.poll(machineId, new PollRequest(List.of(), 1, List.of("files"), regReq.metadata())).task();
+            assertNotNull(leasedWrapped);
+            wrappedTasks.appendArtifact(machineId, wrappedTaskId, "application/vnd.rcm.files+json", compSha, compressible, leasedWrapped.attempt());
+            var wrappedBackend = jdbc.queryForObject("SELECT storage_backend FROM rcm_task_artifact WHERE task_id = ?", String.class, wrappedTaskId);
+            wrappedObjectKey = jdbc.queryForObject("SELECT object_key FROM rcm_task_artifact WHERE task_id = ?", String.class, wrappedTaskId);
+            assertEquals("postgres+dedup+gzip", wrappedBackend);
+            var readBack = wrappedTasks.readArtifact(TaskOrigin.configured(), wrappedTaskId).orElseThrow();
+            assertArrayEquals(compressible, readBack.data());
+        } finally {
+            if (filesTaskId != null) jdbc.update("DELETE FROM rcm_task WHERE task_id = ?", filesTaskId);
+            if (filesObjectKey != null) pgStore.delete(filesObjectKey);
+            if (wrappedTaskId != null) jdbc.update("DELETE FROM rcm_task WHERE task_id = ?", wrappedTaskId);
+            if (wrappedObjectKey != null) wrappedStore.delete(wrappedObjectKey);
+            if (machineId != null) jdbc.update("DELETE FROM rcm_agent WHERE agent_id = ?", machineId);
+            java.nio.file.Files.deleteIfExists(spoolDir);
         }
     }
 
