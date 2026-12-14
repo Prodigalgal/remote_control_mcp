@@ -135,6 +135,10 @@ public final class AgentRuntime {
                             new PollRequest(runningTaskIds, availableSlots, availableCapabilities, metadata,
                                     settings.generation(), telemetry),
                             !wsReady);
+                    if (wakeClient != null && transport.consumeWebSocketReconnectRequested()) {
+                        wakeClient.forceReconnect();
+                        wsReady = false;
+                    }
                     if (poll.config() != null && settings.apply(poll.config())) {
                         LOG.info(() -> "applied Center runtime config generation " + settings.generation()
                                 + ": pollIntervalMs=" + settings.pollInterval().toMillis()

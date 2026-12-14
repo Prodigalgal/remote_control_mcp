@@ -64,6 +64,11 @@ public interface AgentTransport {
         return null;
     }
 
+    /** True once if Center asked this Agent to recycle a stale WebSocket wake channel. */
+    default boolean consumeWebSocketReconnectRequested() {
+        return false;
+    }
+
     void updateState(String machineId, String token, String taskId, int attempt,
                      TaskUpdateRequest request) throws IOException, InterruptedException;
 

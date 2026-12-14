@@ -105,6 +105,77 @@ class ValkeyRespClientTest {
         }
     }
 
+    @Test
+    void agentWakeRegistryTracksValkeyClusterPresenceEmitsReconnectHintAndExposesTrueMetrics() throws Exception {
+        try (var server = new EmbeddedRespServer("ws-presence-secret")) {
+            var config = new ValkeyConfig(true, "127.0.0.1", server.port(), "", "ws-presence-secret",
+                    1000, 1500, 8, 500L, "rcm:");
+            try (var valkeyA = new ValkeyRespClient(config);
+                 var valkeyB = new ValkeyRespClient(config);
+                 var async = new CenterAsyncExecutor()) {
+                var beansA = new org.springframework.beans.factory.support.StaticListableBeanFactory();
+                beansA.addBean("valkey", valkeyA);
+                var beansB = new org.springframework.beans.factory.support.StaticListableBeanFactory();
+                beansB.addBean("valkey", valkeyB);
+                try (var replicaA = new AgentWakeRegistry(null, beansA.getBeanProvider(ValkeyRespClient.class));
+                     var replicaB = new AgentWakeRegistry(null, beansB.getBeanProvider(ValkeyRespClient.class))) {
+                    var registry = AgentRegistry.forTest("ws-enroll");
+                    var regReq = new com.prodigalgal.remotecontrolmcp.protocol.RegisterRequest(
+                            "ws-node", "ws-node", "ws-node", "linux", "arm64", "v0.1.49", "/", List.of("command"));
+                    var machine = registry.register(regReq, "ws-enroll");
+
+                    var controllerBeans = new org.springframework.beans.factory.support.StaticListableBeanFactory();
+                    controllerBeans.addBean("wakes", replicaB);
+                    var controller = new AgentController(registry, new TaskService(registry),
+                            org.mockito.Mockito.mock(UpgradeService.class),
+                            org.mockito.Mockito.mock(AgentConfigurationService.class),
+                            async, null, controllerBeans.getBeanProvider(AgentWakeRegistry.class));
+
+                    // Before any WebSocket connects: polling with X-RCM-WS-Active=1 gets X-RCM-WS-Reconnect=true
+                    var pollReq = new com.prodigalgal.remotecontrolmcp.protocol.PollRequest(
+                            List.of(), 1, List.of("command"), regReq.metadata());
+                    var zombieReply = controller.poll("Bearer " + machine.token(), machine.machineId(),
+                            null, null, "1", "1", pollReq, 0).get(3, TimeUnit.SECONDS);
+                    assertEquals("true", zombieReply.getHeaders().getFirst(
+                            com.prodigalgal.remotecontrolmcp.protocol.TransportNegotiation.HEADER_WS_RECONNECT));
+
+                    // Register live WebSocket on Replica A -> Replica B sees cluster presence via Valkey
+                    var session = org.mockito.Mockito.mock(org.springframework.web.socket.WebSocketSession.class);
+                    org.mockito.Mockito.when(session.isOpen()).thenReturn(true);
+                    assertTrue(replicaA.register(machine.machineId(), session));
+                    assertEquals(1, replicaA.activeSessionCount());
+                    assertEquals(1, replicaA.activeMachineCount());
+                    assertTrue(replicaA.hasClusterSession(machine.machineId()));
+                    assertTrue(replicaB.hasClusterSession(machine.machineId()));
+
+                    var healthyReply = controller.poll("Bearer " + machine.token(), machine.machineId(),
+                            null, null, "1", "1", pollReq, 0).get(3, TimeUnit.SECONDS);
+                    assertNull(healthyReply.getHeaders().getFirst(
+                            com.prodigalgal.remotecontrolmcp.protocol.TransportNegotiation.HEADER_WS_RECONNECT));
+
+                    // True Center-side Prometheus metrics reflect Replica A's real live session count
+                    var tokens = org.mockito.Mockito.mock(CenterTokenConfig.class);
+                    org.mockito.Mockito.when(tokens.acceptsAdmin("metrics-admin-token-123456")).thenReturn(true);
+                    var metrics = new MetricsController(tokens, registry, new TaskService(registry),
+                            org.mockito.Mockito.mock(UpgradeService.class), null, async,
+                            null, valkeyA, null, null, replicaA);
+                    var body = metrics.metrics("Bearer metrics-admin-token-123456").get(3, TimeUnit.SECONDS).getBody();
+                    assertNotNull(body);
+                    assertTrue(body.contains("remote_control_mcp_center_websocket_sessions 1"));
+                    assertTrue(body.contains("remote_control_mcp_center_websocket_machines 1"));
+
+                    // Unregister on Replica A -> cluster presence cleared asynchronously -> Replica B detects missing session
+                    replicaA.unregister(machine.machineId(), session);
+                    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+                    while (replicaB.hasClusterSession(machine.machineId()) && System.nanoTime() < deadline) {
+                        Thread.sleep(20);
+                    }
+                    assertFalse(replicaB.hasClusterSession(machine.machineId()));
+                }
+            }
+        }
+    }
+
     /** Minimal in-process RESP2 test server supporting AUTH, KV, APPEND/GETRANGE, and PUB/SUB. */
     static final class EmbeddedRespServer implements AutoCloseable {
         private final String requiredPassword;

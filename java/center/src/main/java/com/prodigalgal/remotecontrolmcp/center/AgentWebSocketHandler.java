@@ -42,7 +42,11 @@ final class AgentWebSocketHandler extends TextWebSocketHandler {
         }
         session.getAttributes().put(MACHINE_ATTRIBUTE, machineId);
         if (wakes.register(machineId, session) && session.isOpen()) {
-            session.sendMessage(new TextMessage("{\"type\":\"ready\"}"));
+            synchronized (session) {
+                if (session.isOpen()) {
+                    session.sendMessage(new TextMessage("{\"type\":\"ready\"}"));
+                }
+            }
         }
     }
 
@@ -58,7 +62,13 @@ final class AgentWebSocketHandler extends TextWebSocketHandler {
             var value = JsonCodec.read(payload.getBytes(StandardCharsets.UTF_8), Map.class);
             var type = value.get("type") == null ? "" : String.valueOf(value.get("type"));
             if ("ping".equals(type)) {
-                session.sendMessage(new TextMessage("{\"type\":\"pong\"}"));
+                var machineId = session.getAttributes().get(MACHINE_ATTRIBUTE);
+                if (machineId != null) wakes.touchPresence(String.valueOf(machineId));
+                synchronized (session) {
+                    if (session.isOpen()) {
+                        session.sendMessage(new TextMessage("{\"type\":\"pong\"}"));
+                    }
+                }
             } else if (!"ack".equals(type)) {
                 session.close(CloseStatus.POLICY_VIOLATION);
             }
